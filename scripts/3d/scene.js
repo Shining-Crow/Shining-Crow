@@ -2,9 +2,10 @@
 // Everything is a pure function of time, so renders are exact and the
 // 8-second `loop` shot repeats seamlessly (used for the animated WebP).
 //
-// The crow flies down a forested river valley at golden hour. Unicorns on the
-// banks open fire with machine guns, cannons and towed artillery — and every
-// round breaks harmlessly on the crow's shield. It never takes a hit.
+// The crow flies down a forested river valley at golden hour. A special-forces
+// squad of wolves, dogs, foxes, bears and unicorns on the banks opens fire with
+// rifles, machine guns, RPGs and artillery — and every round breaks harmlessly
+// on the crow's shield. It never takes a hit.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -250,17 +251,30 @@ water.receiveShadow = true;
 terrain.add(water);
 scene.add(terrain);
 
-// ───────────────────────── unicorn battery (positions in terrain-local space) ─────────────────────────
-const U_SCALE = 1.5;
-const COPIES = [-2, -1, 0, 1]; // tiled copies of each unicorn, 80 m apart
-const UNI = [
-  { kind: 'gun', x: -11, zl: 10 },
-  { kind: 'cannon', x: 12, zl: 22 },
-  { kind: 'artillery', x: -13, zl: 36 },
-  { kind: 'gun', x: 11.5, zl: 50 },
-  { kind: 'cannon', x: -11.5, zl: 63 },
-  { kind: 'artillery', x: 13, zl: 75 },
-].map((u) => ({ ...u, y: height(u.x, u.zl) - 0.05, yaw: Math.sign(u.x) * (Math.PI / 2 - 0.35) }));
+// ───────────────────────── special-forces squad roster (terrain-local) ─────────────────────────
+// Upright animal operators in multicam. Each role has its own action loop.
+const S = 2.1;             // soldier scale (≈4 m tall — readable from the air)
+const ARTY_S = 2.1;        // artillery piece scale
+const COPIES = [-2, -1, 0, 1]; // tiled copies of the squad, 80 m apart
+const RUN_AMP = 6;         // scouts sprint ±6 m along the bank
+const SQUAD = [
+  // left bank
+  { role: 'rifle', species: 'wolf', x: -10.5, zl: 4 },
+  { role: 'mg', species: 'bear', x: -11.5, zl: 17 },
+  { role: 'runner', species: 'dog', x: -9.5, zl: 30 },
+  { role: 'rpg', species: 'fox', x: -11, zl: 44 },
+  { role: 'kneel', species: 'unicorn', x: -10, zl: 56 },
+  { role: 'arty', species: 'bear', x: -13, zl: 69 },
+  // right bank
+  { role: 'kneel', species: 'wolf', x: 10, zl: 10 },
+  { role: 'rpg', species: 'dog', x: 11, zl: 23 },
+  { role: 'rifle', species: 'unicorn', x: 10.5, zl: 36 },
+  { role: 'arty', species: 'bear', x: 13, zl: 49 },
+  { role: 'mg', species: 'wolf', x: 11.5, zl: 62 },
+  { role: 'runner', species: 'fox', x: 9.5, zl: 74 },
+].map((m, i) => ({ ...m, i }));
+// keep the forest clear around every position (and along each scout's sprint lane)
+const CLEARINGS = SQUAD.flatMap((m) => (m.role === 'runner' ? [-1, -0.5, 0, 0.5, 1].map((u) => [m.x, m.zl + u * RUN_AMP]) : [[m.x, m.zl]]));
 
 // ───────────────────────── forest (instanced, periodic in z) ─────────────────────────
 function tint(g, top, bottom) {
@@ -295,7 +309,7 @@ const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 
     const r1 = rt(), r2 = rt(), r3 = rt(), r4 = rt();
     if (ax < 10) continue;
     if (ax > 75 && r1 < 0.45) continue;
-    if (UNI.some((u) => Math.hypot(u.x - x, periodicDZ(u.zl, zl)) < 7.5)) continue;
+    if (CLEARINGS.some(([cx, cz]) => Math.hypot(cx - x, periodicDZ(cz, zl)) < 7.5)) continue;
     const s = (ax < 18 ? 1.1 : 1.4) + r2 * 1.1;
     kinds[r3 < 0.72 ? 0 : 1].push({ x, zl, s, yaw: r4 * TAU, tilt: (r1 - 0.5) * 0.08, tone: 0.75 + r2 * 0.5 });
   }
@@ -325,7 +339,12 @@ const featherMat = crowMat.clone();
 featherMat.roughness = 0.6;
 featherMat.metalness = 0.55;
 featherMat.clearcoat = 0.25;
-const edgeMat = new THREE.LineBasicMaterial({ color: 0xc4b5fd, transparent: true, opacity: 0.1 });
+// In daylight, edge-on feathers mirror the bright sky and glare white; keep them crow-black.
+const DAY_FEATHER = { envMapIntensity: 0.08, clearcoat: 0, roughness: 0.65, metalness: 0, iridescence: 0, specularIntensity: 0.05 };
+const HERO_FEATHER = { envMapIntensity: 1, clearcoat: 0.25, roughness: 0.6, metalness: 0.55, iridescence: 1, specularIntensity: 1 };
+Object.assign(featherMat, DAY_FEATHER);
+// Facet outlines are only drawn on the neon hero portrait; in daylight they read as a white outline.
+const edgeMat = new THREE.LineBasicMaterial({ color: 0xc4b5fd, transparent: true, opacity: 0.35, visible: false });
 function part(geo, parent, mat = crowMat, edgeAngle = 1) {
   parent.add(new THREE.Mesh(geo, mat));
   parent.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, edgeAngle), edgeMat));
@@ -473,7 +492,6 @@ const shield = new THREE.Mesh(
         // poles on the wing axis; 28 cells around → seamless
         vec2 uv = vec2(atan(p.y, p.z) / 6.2831853 * 44., asin(clamp(p.x, -1., 1.)) / 3.14159265 * 22. * 1.7320508);
         float edge = hexEdge(uv);
-        float fres = pow(1. - abs(dot(normalize(vN), normalize(vV))), 3.);
         float glow = 0., hot = 0.;
         for (int i = 0; i < N; i++) {
           vec4 h = uHits[i];
@@ -485,8 +503,8 @@ const shield = new THREE.Mesh(
           glow += core + ring * .7;
           hot += core;
         }
-        float shimmer = .5 + .5 * sin(uv.x * .9 + uv.y * .7 + uPhase * 2.);
-        float a = fres * .045 + edge * fres * .03 * shimmer + glow * (.18 + edge * 1.5);
+        // no resting rim: the shield only shows where a round strikes it
+        float a = glow * (.14 + edge * 1.15);
         vec3 col = mix(vec3(.45, .82, 1.), vec3(1., .92, .75), clamp(hot, 0., 1.));
         gl_FragColor = vec4(col * a, 1.);
       }`,
@@ -496,7 +514,7 @@ shield.scale.set(RX, RY, RZ);
 shield.renderOrder = 5;
 scene.add(shield);
 
-// ───────────────────────── unicorns & their weapons ─────────────────────────
+// ───────────────────────── special-forces animals: models ─────────────────────────
 function limb(a, b, r1, r2, seg = 10) {
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
   const g = new THREE.CylinderGeometry(r2, r1, len, seg, 1).translate(0, len / 2, 0);
@@ -505,168 +523,408 @@ function limb(a, b, r1, r2, seg = 10) {
 }
 function cone(a, b, r, seg = 12) {
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
-  const g = new THREE.ConeGeometry(r, len, seg, 4).translate(0, len / 2, 0);
+  const g = new THREE.ConeGeometry(r, len, seg, 2).translate(0, len / 2, 0);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y_AXIS, B.clone().sub(A).normalize()));
   return g.translate(A.x, A.y, A.z);
 }
-const blob = (p, r, s = [1, 1, 1], seg = 14) => new THREE.SphereGeometry(r, seg, Math.round(seg * 0.7)).scale(...s).translate(...p);
+const blob = (p, r, s = [1, 1, 1], seg = 12) => new THREE.SphereGeometry(r, seg, Math.round(seg * 0.7)).scale(...s).translate(...p);
+const box = (w, h, d, p) => new THREE.BoxGeometry(w, h, d).translate(...p);
+const mat = (r, g, b, o = {}) => new THREE.MeshStandardMaterial({ color: lin(r, g, b), roughness: 0.8, metalness: 0, ...o });
+// merge [geometry, material] pairs into one mesh per material
+function bake(list) {
+  const by = new Map();
+  for (const [g, m] of list) { if (!by.has(m)) by.set(m, []); by.get(m).push(g); }
+  return [...by].map(([m, gs]) => [gs.length > 1 ? mergeGeometries(gs) : gs[0], m]);
+}
+function addParts(parent, parts) {
+  for (const [g, m] of parts) { const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); }
+}
 
-// One unicorn (head toward −z), built in metres then scaled by U_SCALE.
-const coatMat = new THREE.MeshStandardMaterial({ color: lin(0.62, 0.6, 0.65), roughness: 0.6, metalness: 0 });
-const maneMat = new THREE.MeshPhysicalMaterial({ color: lin(0.62, 0.48, 0.9), roughness: 0.45, sheen: 1, sheenColor: lin(1, 0.7, 0.95), sheenRoughness: 0.4 });
+// multicam-style camouflage (tiles seamlessly)
+const CAMO = (() => {
+  const size = 256, c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d'), r = rng(31);
+  x.fillStyle = '#857a5b';
+  x.fillRect(0, 0, size, size);
+  const cols = ['#6b6646', '#5a4832', '#a3967a', '#3d3f2e', '#77704c', '#4f5a3a'];
+  for (let i = 0; i < 170; i++) {
+    const px = r() * size, py = r() * size, w = 6 + r() * 26, h = 4 + r() * 13, rot = r() * Math.PI;
+    x.fillStyle = cols[i % cols.length];
+    for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) { x.beginPath(); x.ellipse(px + ox, py + oy, w, h, rot, 0, TAU); x.fill(); }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(2, 2);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+const camoMat = new THREE.MeshStandardMaterial({ map: CAMO, roughness: 0.92 });
+const helmetMat = new THREE.MeshStandardMaterial({ map: CAMO, color: lin(0.7, 0.7, 0.65), roughness: 0.7 });
+const vestMat = mat(0.07, 0.08, 0.048);
+const pouchMat = mat(0.2, 0.15, 0.08);
+const bootMat = mat(0.04, 0.028, 0.017, { roughness: 0.6 });
+const blackMat = mat(0.014, 0.014, 0.016, { roughness: 0.45, metalness: 0.3 });
+const gunMat = mat(0.03, 0.03, 0.033, { metalness: 0.7, roughness: 0.4 });
+const tanMat = mat(0.3, 0.22, 0.12, { roughness: 0.7 });
+const oliveMat = mat(0.07, 0.08, 0.035, { metalness: 0.3, roughness: 0.6 });
+const ironMat = mat(0.035, 0.03, 0.028, { metalness: 0.7, roughness: 0.45 });
+const bronzeMat = mat(0.42, 0.24, 0.09, { metalness: 0.9, roughness: 0.3 });
 const hornMat = new THREE.MeshPhysicalMaterial({ color: lin(1, 0.78, 0.42), metalness: 0.85, roughness: 0.22, iridescence: 0.7, clearcoat: 1, emissive: lin(0.25, 0.16, 0.05), emissiveIntensity: 0.4 });
-const hoofMat = new THREE.MeshStandardMaterial({ color: lin(0.05, 0.045, 0.05), roughness: 0.5 });
-const leatherMat = new THREE.MeshStandardMaterial({ color: lin(0.14, 0.06, 0.03), roughness: 0.7 });
-const gunMat = new THREE.MeshStandardMaterial({ color: lin(0.05, 0.05, 0.055), metalness: 0.85, roughness: 0.38 });
-const ironMat = new THREE.MeshStandardMaterial({ color: lin(0.035, 0.03, 0.028), metalness: 0.7, roughness: 0.45 });
-const bronzeMat = new THREE.MeshStandardMaterial({ color: lin(0.42, 0.24, 0.09), metalness: 0.9, roughness: 0.3 });
-const oliveMat = new THREE.MeshStandardMaterial({ color: lin(0.07, 0.08, 0.035), metalness: 0.4, roughness: 0.6 });
-
-const coatGeo = mergeGeometries([
-  new THREE.CapsuleGeometry(0.52, 1.25, 8, 16).rotateX(Math.PI / 2).scale(0.95, 1.05, 1).translate(0, 1.45, 0),
-  blob([0, 1.55, -0.78], 0.5, [0.95, 1.08, 1]),
-  blob([0, 1.5, 0.78], 0.53, [1.02, 1, 1]),
-  limb([0, 1.7, -0.92], [0, 2.42, -1.58], 0.4, 0.25),
-  blob([0, 2.48, -1.62], 0.25),
-  limb([0, 2.48, -1.62], [0, 2.0, -2.25], 0.23, 0.14),
-  blob([0, 1.98, -2.26], 0.155, [1, 0.9, 1.1]),
-  cone([-0.11, 2.64, -1.52], [-0.14, 2.9, -1.46], 0.065, 6),
-  cone([0.11, 2.64, -1.52], [0.14, 2.9, -1.46], 0.065, 6),
-  ...[[-0.27, -0.8, -0.05], [0.27, -0.8, -0.05], [-0.27, 0.8, 0.1], [0.27, 0.8, 0.1]].flatMap(([sx, sz, k]) => [
-    limb([sx, 1.25, sz], [sx, 0.62, sz + k], 0.15, 0.09),
-    blob([sx, 0.62, sz + k], 0.095),
-    limb([sx, 0.62, sz + k], [sx, 0.12, sz], 0.085, 0.07),
-  ]),
-]);
-const maneGeo = mergeGeometries([
-  ...Array.from({ length: 9 }, (_, k) => {
-    const f = k / 8;
-    return blob([0, lerp(2.7, 1.98, f), lerp(-1.5, -0.7, f) + 0.12], 0.15, [0.55, 1.5, 0.9], 10);
-  }),
-  blob([0, 2.68, -1.78], 0.12, [0.8, 0.8, 1.4], 10),
-  limb([0, 1.7, 1.28], [0, 1.3, 1.62], 0.1, 0.14),
-  limb([0, 1.3, 1.62], [0, 0.62, 1.66], 0.14, 0.05),
-]);
-const hornGeo = cone([0, 2.62, -1.8], [0, 3.02, -2.42], 0.08, 14);
-const hoofGeo = mergeGeometries([[-0.27, -0.8], [0.27, -0.8], [-0.27, 0.8], [0.27, 0.8]].map(([sx, sz]) => limb([sx, 0.13, sz], [sx, 0, sz], 0.075, 0.095)));
-const eyeGeo = mergeGeometries([-1, 1].map((s) => blob([s * 0.17, 2.47, -1.84], 0.045, [1, 1, 1], 8)));
-const saddleGeo = mergeGeometries([
-  new THREE.BoxGeometry(0.9, 0.1, 1.0).translate(0, 1.98, 0.05),
-  new THREE.CylinderGeometry(0.2, 0.26, 0.24, 12).translate(0, 2.12, 0.05),
-]);
-
-// weapons point down +z (Object3D.lookAt aims +z at the target)
-const WEAPON = {
-  gun: { mount: [0, 2.3, 0.05], muzzle: 2.1, speed: 120, loft: 0, strength: 0.55 },
-  cannon: { mount: [0, 2.3, 0.05], muzzle: 1.9, speed: 55, loft: 0.07, strength: 1.0 },
-  artillery: { mount: null, muzzle: 2.7, speed: 46, loft: 0.12, strength: 1.6 },
+const maneMat = new THREE.MeshPhysicalMaterial({ color: lin(0.62, 0.48, 0.9), roughness: 0.45, sheen: 1, sheenColor: lin(1, 0.7, 0.95), sheenRoughness: 0.4 });
+const FUR = {
+  wolf: { fur: mat(0.15, 0.16, 0.18), light: mat(0.3, 0.3, 0.3), snout: 'light', tip: 'fur', earH: 0.16 },
+  dog: { fur: mat(0.36, 0.19, 0.065), light: mat(0.48, 0.32, 0.16), snout: 'dark', tip: 'dark', earH: 0.17 },
+  fox: { fur: mat(0.6, 0.17, 0.03), light: mat(0.85, 0.83, 0.8), snout: 'light', tip: 'light', earH: 0.21 },
+  bear: { fur: mat(0.11, 0.06, 0.028), light: mat(0.25, 0.16, 0.09) },
+  unicorn: { fur: mat(0.72, 0.7, 0.76, { roughness: 0.6 }) },
 };
-const gunGeo = [
-  [mergeGeometries([
-    new THREE.BoxGeometry(0.22, 0.24, 0.72).translate(0, 0, 0.12),
-    limb([0, 0.03, 0.45], [0, 0.03, 1.6], 0.042, 0.038),
-    limb([0, 0.03, 0.42], [0, 0.03, 0.98], 0.075, 0.075, 12),
-    new THREE.BoxGeometry(0.2, 0.2, 0.3).translate(0.2, -0.05, 0.08),
-    limb([0, -0.05, -0.22], [0, -0.12, -0.5], 0.05, 0.06),
-  ]), gunMat],
-];
-const cannonGeo = [
-  [mergeGeometries([
-    limb([0, 0, -0.42], [0, 0, 1.4], 0.22, 0.15, 16),
-    new THREE.TorusGeometry(0.16, 0.045, 8, 18).translate(0, 0, 1.38),
-    new THREE.TorusGeometry(0.21, 0.04, 8, 18).translate(0, 0, 0.2),
-    blob([0, 0, -0.5], 0.13),
-  ]), bronzeMat],
-  [limb([-0.3, 0, 0], [0.3, 0, 0], 0.07, 0.07), ironMat],
-];
-const howitzerGeo = [
-  [mergeGeometries([
-    limb([0, 0.05, -0.6], [0, 0.05, 2.7], 0.11, 0.09, 12),
-    limb([0, -0.13, -0.4], [0, -0.13, 1.1], 0.11, 0.11, 10),
-    new THREE.CylinderGeometry(0.15, 0.15, 0.35, 12).rotateX(Math.PI / 2).translate(0, 0.05, 2.55),
-    new THREE.BoxGeometry(0.4, 0.42, 0.8).translate(0, 0, -0.2),
-  ]), oliveMat],
-  [new THREE.BoxGeometry(1.5, 0.95, 0.05).translate(0, 0.15, 0.55), oliveMat],
-];
-const carriageGeo = [
-  [mergeGeometries([
-    limb([-0.75, 0.55, 0], [0.75, 0.55, 0], 0.06, 0.06),
-    limb([0, 0.62, 0], [-0.45, 0.06, -1.9], 0.07, 0.06),
-    limb([0, 0.62, 0], [0.45, 0.06, -1.9], 0.07, 0.06),
-    new THREE.BoxGeometry(0.5, 0.45, 0.5).translate(0, 0.78, 0),
-  ]), oliveMat],
-  [mergeGeometries([-0.75, 0.75].map((x) => new THREE.CylinderGeometry(0.55, 0.55, 0.14, 20).rotateZ(Math.PI / 2).translate(x, 0.55, 0))), ironMat],
-];
-const addMeshes = (parent, list) => list.forEach(([g, m]) => { const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); });
+const darkFur = mat(0.03, 0.025, 0.02);
 
-const unicorns = [];
-UNI.forEach((u, i) => {
-  // artillery sits beside the unicorn on the river side, on its own patch of ground
-  const side = u.x < 0 ? 1 : -1;
-  const carriageLocal = new THREE.Vector3(2.2 * side, 0, 0.9);
-  if (u.kind === 'artillery') {
-    const w = carriageLocal.clone().applyAxisAngle(Y_AXIS, u.yaw).multiplyScalar(U_SCALE);
-    carriageLocal.y = (height(u.x + w.x, u.zl + w.z) - u.y) / U_SCALE;
-    u.mount = new THREE.Vector3(carriageLocal.x, carriageLocal.y + 1.0, carriageLocal.z);
-  } else u.mount = new THREE.Vector3(...WEAPON[u.kind].mount);
-  u.copies = COPIES.map((j) => {
-    const g = new THREE.Group();
-    g.position.set(u.x, u.y, u.zl + P * j);
-    g.rotation.y = u.yaw;
-    g.scale.setScalar(U_SCALE);
-    addMeshes(g, [[coatGeo, coatMat], [maneGeo, maneMat], [hornGeo, hornMat], [hoofGeo, hoofMat], [saddleGeo, leatherMat]]);
-    g.add(new THREE.Mesh(eyeGeo, hoofMat));
-    const pivot = new THREE.Group();
-    pivot.position.copy(u.mount);
-    const barrel = new THREE.Group();
-    barrel.scale.setScalar(u.kind === 'artillery' ? 1 : 1.3);
-    pivot.add(barrel);
-    if (u.kind === 'artillery') {
-      const car = new THREE.Group();
-      car.position.copy(carriageLocal);
-      car.rotation.y = side * 0.4;
-      addMeshes(car, carriageGeo);
-      g.add(car);
-      addMeshes(barrel, howitzerGeo);
-    } else addMeshes(barrel, u.kind === 'gun' ? gunGeo : cannonGeo);
-    g.add(pivot);
-    terrain.add(g);
-    return { j, g, pivot, barrel, recoil: 0 };
+function helmet(L, y, k) {
+  L.push([blob([0, y, 0.03], 0.19 * k, [1.05, 0.62, 1.1], 16), helmetMat],
+    [box(0.07 * k, 0.05 * k, 0.04 * k, [0, y + 0.06 * k, -0.2 * k]), blackMat], // NVG mount
+    ...[-1, 1].map((s) => [box(0.02, 0.035, 0.13 * k, [s * 0.195 * k, y, 0]), blackMat])); // rails
+}
+function headParts(sp) {
+  const F = FUR[sp], L = [];
+  if (sp === 'bear') {
+    L.push([blob([0, 0.14, 0.01], 0.19, [1, 0.95, 1.05]), F.fur],
+      [limb([0, 0.1, -0.12], [0, 0.075, -0.29], 0.095, 0.075), F.light],
+      [blob([0, 0.09, -0.3], 0.035), blackMat],
+      ...[-1, 1].map((s) => [blob([s * 0.15, 0.3, 0.03], 0.06, [1, 1, 0.55]), F.fur]),
+      ...[-1, 1].map((s) => [blob([s * 0.075, 0.17, -0.155], 0.022, [1, 1, 1], 8), blackMat]),
+      [limb([0, -0.08, 0.02], [0, 0.06, 0.02], 0.11, 0.12), F.fur]);
+    helmet(L, 0.3, 1.18);
+  } else if (sp === 'unicorn') {
+    L.push([blob([0, 0.16, 0.03], 0.14, [0.9, 1, 1.1]), F.fur],
+      [limb([0, 0.15, -0.05], [0, 0.02, -0.36], 0.12, 0.085), F.fur],
+      [blob([0, 0.02, -0.37], 0.088, [1, 0.85, 1]), F.fur],
+      ...[-1, 1].map((s) => [blob([s * 0.035, 0, -0.44], 0.018, [1, 1, 1], 8), blackMat]),
+      ...[-1, 1].map((s) => [cone([s * 0.07, 0.24, 0.07], [s * 0.09, 0.42, 0.09], 0.04, 5), F.fur]),
+      ...[-1, 1].map((s) => [blob([s * 0.09, 0.17, -0.1], 0.022, [1, 1, 1], 8), blackMat]),
+      [cone([0, 0.3, -0.1], [0, 0.6, -0.34], 0.036, 10), hornMat],
+      ...[0, 1, 2, 3].map((k) => [blob([0, 0.24 - k * 0.09, 0.15 + k * 0.01], 0.06, [0.45, 1.3, 1], 8), maneMat]),
+      [limb([0, -0.08, 0.03], [0, 0.07, 0.03], 0.085, 0.09), F.fur]);
+    helmet(L, 0.26, 1);
+  } else {
+    const snout = F.snout === 'dark' ? darkFur : F.light;
+    L.push([blob([0, 0.13, 0.02], 0.15, [0.95, 0.92, 1.1]), F.fur],
+      [blob([0, 0.08, -0.09], 0.105, [1, 0.8, 1]), F.light],
+      [limb([0, 0.1, -0.1], [0, 0.075, -0.33], 0.07, 0.048), snout],
+      [blob([0, 0.087, -0.335], 0.028, [1, 1, 1], 8), blackMat],
+      ...[-1, 1].map((s) => [cone([s * 0.08, 0.21, 0.04], [s * 0.11, 0.21 + F.earH, 0.05], 0.05, 4), F.fur]),
+      ...[-1, 1].map((s) => [blob([s * 0.065, 0.165, -0.11], 0.02, [1, 1, 1], 8), blackMat]),
+      [limb([0, -0.08, 0.02], [0, 0.06, 0.02], 0.08, 0.09), F.fur]);
+    helmet(L, 0.25, 1);
+  }
+  return bake(L);
+}
+function tailParts(sp) {
+  const F = FUR[sp];
+  if (sp === 'bear') return bake([[blob([0, 0, 0.02], 0.06), F.fur]]);
+  if (sp === 'unicorn') return bake([[limb([0, 0, 0], [0, -0.22, 0.22], 0.05, 0.09), maneMat], [limb([0, -0.22, 0.22], [0, -0.55, 0.25], 0.09, 0.03), maneMat]]);
+  const tip = F.tip === 'light' ? F.light : F.tip === 'dark' ? darkFur : F.fur;
+  return bake([[limb([0, 0, 0], [0, -0.12, 0.24], 0.04, 0.075), F.fur], [blob([0, -0.2, 0.34], 0.085, [1, 1, 1.35]), tip]]);
+}
+const HEADS = Object.fromEntries(Object.keys(FUR).map((k) => [k, headParts(k)]));
+const TAILS = Object.fromEntries(Object.keys(FUR).map((k) => [k, tailParts(k)]));
+
+const HIP = 0.95, SHOULDER = 0.48;
+const PELVIS = bake([[blob([0, -0.02, 0], 0.17, [1.12, 0.8, 0.85]), camoMat], [new THREE.CylinderGeometry(0.195, 0.195, 0.07, 14).scale(1, 1, 0.85).translate(0, 0.05, 0), pouchMat]]);
+const TORSO = bake([
+  [new THREE.CapsuleGeometry(0.16, 0.28, 6, 12).scale(1.2, 1, 0.85).translate(0, 0.3, 0), camoMat],
+  [box(0.42, 0.32, 0.31, [0, 0.31, 0]), vestMat],
+  ...[-0.12, 0, 0.12].map((px) => [box(0.09, 0.11, 0.07, [px, 0.2, -0.175]), pouchMat]),
+  [box(0.06, 0.16, 0.05, [0.17, 0.39, -0.16]), blackMat], // radio
+  [box(0.3, 0.3, 0.09, [0, 0.3, 0.19]), pouchMat], // assault pack
+  ...[-1, 1].map((s) => [blob([s * 0.21, 0.46, 0], 0.08), camoMat]),
+]);
+const THIGH = bake([[limb([0, 0, 0], [0, -0.45, 0], 0.09, 0.075), camoMat], [blob([0, -0.45, -0.045], 0.065, [1, 1, 0.7]), vestMat]]);
+const SHIN = bake([[limb([0, 0, 0], [0, -0.4, 0], 0.07, 0.058), camoMat], [box(0.12, 0.1, 0.27, [0, -0.44, -0.05]), bootMat]]);
+const arm = (sh, el, hd) => [[limb(sh, el, 0.065, 0.055), camoMat], [blob(el, 0.056), camoMat], [limb(el, hd, 0.055, 0.045), camoMat], [blob(hd, 0.05, [1, 0.9, 1.2]), blackMat]];
+const SH_R = [0.21, -0.02, 0], SH_L = [-0.21, -0.02, 0];
+// arms + weapon, in aim-group space (forward = −z)
+const KIT = {
+  rifle: bake([
+    ...arm(SH_R, [0.28, -0.25, -0.02], [0.12, -0.12, -0.2]), ...arm(SH_L, [-0.16, -0.26, -0.3], [0.1, -0.07, -0.5]),
+    [box(0.05, 0.1, 0.2, [0.12, -0.06, 0.02]), tanMat],
+    [box(0.06, 0.09, 0.32, [0.12, -0.04, -0.24]), gunMat],
+    [limb([0.12, -0.035, -0.38], [0.12, -0.035, -0.62], 0.032, 0.032, 8), tanMat],
+    [limb([0.12, -0.035, -0.62], [0.12, -0.035, -0.9], 0.013, 0.013, 6), gunMat],
+    [box(0.04, 0.15, 0.07, [0.12, -0.15, -0.28]), gunMat],
+    [limb([0.12, 0.03, -0.18], [0.12, 0.03, -0.34], 0.025, 0.025, 8), blackMat],
+    [box(0.03, 0.09, 0.04, [0.12, -0.11, -0.15]), gunMat],
+  ]),
+  mg: bake([
+    ...arm(SH_R, [0.29, -0.26, -0.03], [0.13, -0.14, -0.22]), ...arm(SH_L, [-0.15, -0.27, -0.36], [0.08, -0.1, -0.56]),
+    [box(0.06, 0.12, 0.22, [0.13, -0.07, 0.02]), gunMat],
+    [box(0.08, 0.12, 0.45, [0.13, -0.05, -0.28]), gunMat],
+    [limb([0.13, -0.04, -0.5], [0.13, -0.04, -1.08], 0.022, 0.02, 8), gunMat],
+    [limb([0.13, -0.04, -0.5], [0.13, -0.04, -0.75], 0.04, 0.04, 8), blackMat],
+    [box(0.13, 0.13, 0.13, [0.04, -0.15, -0.28]), oliveMat],
+    ...[-1, 1].map((s) => [limb([0.13, -0.08, -0.9], [0.13 + s * 0.04, -0.12, -0.6], 0.01, 0.01, 4), gunMat]),
+  ]),
+  rpg: bake([
+    ...arm(SH_R, [0.26, -0.2, -0.08], [0.14, -0.04, -0.2]), ...arm(SH_L, [-0.12, -0.2, -0.32], [0.12, -0.02, -0.45]),
+    [limb([0.14, 0.07, 0.45], [0.14, 0.07, -0.6], 0.05, 0.05, 12), oliveMat],
+    [cone([0.14, 0.07, -0.6], [0.14, 0.07, -0.88], 0.085, 10), oliveMat],
+    [box(0.03, 0.1, 0.04, [0.14, -0.02, -0.2]), blackMat],
+    [box(0.03, 0.1, 0.04, [0.14, 0.0, -0.45]), blackMat],
+    [box(0.04, 0.06, 0.08, [0.09, 0.14, -0.15]), blackMat],
+  ]),
+  loader: bake([...arm(SH_R, [0.25, -0.25, -0.12], [0.1, -0.26, -0.36]), ...arm(SH_L, [-0.25, -0.25, -0.12], [-0.1, -0.26, -0.36])]),
+};
+const SHELL_PROP = bake([[limb([0, -0.26, -0.18], [0, -0.26, -0.62], 0.09, 0.09, 12), bronzeMat], [cone([0, -0.26, -0.62], [0, -0.26, -0.8], 0.09, 12), bronzeMat]]);
+
+function buildSoldier(sp, kit) {
+  const root = new THREE.Group();
+  root.scale.setScalar(S);
+  const hips = new THREE.Group();
+  hips.position.y = HIP;
+  root.add(hips);
+  addParts(hips, PELVIS);
+  const legs = [-1, 1].map((sd) => {
+    const thigh = new THREE.Group();
+    thigh.position.set(sd * 0.11, -0.02, 0);
+    hips.add(thigh);
+    addParts(thigh, THIGH);
+    const knee = new THREE.Group();
+    knee.position.y = -0.45;
+    thigh.add(knee);
+    addParts(knee, SHIN);
+    return { sd, thigh, knee };
   });
-  u.index = i;
-  unicorns.push(u);
-});
+  const tail = new THREE.Group();
+  tail.position.set(0, 0.02, 0.15);
+  hips.add(tail);
+  addParts(tail, TAILS[sp]);
+  const spine = new THREE.Group();
+  spine.position.y = 0.04;
+  hips.add(spine);
+  addParts(spine, TORSO);
+  const head = new THREE.Group();
+  head.position.y = 0.6;
+  spine.add(head);
+  addParts(head, HEADS[sp]);
+  const aim = new THREE.Group();
+  aim.position.y = SHOULDER;
+  spine.add(aim);
+  addParts(aim, KIT[kit]);
+  let prop = null;
+  if (kit === 'loader') { prop = new THREE.Group(); addParts(prop, SHELL_PROP); aim.add(prop); }
+  return { root, hips, legs, tail, spine, head, aim, prop };
+}
 
-// ───────────────────────── fire control (deterministic, loops every 8 s) ─────────────────────────
+// towed howitzer (barrel points down +z; aimed with lookAt)
+const HOWITZER = bake([
+  [limb([0, 0.05, -0.6], [0, 0.05, 2.7], 0.11, 0.09, 12), oliveMat],
+  [limb([0, -0.13, -0.4], [0, -0.13, 1.1], 0.11, 0.11, 10), oliveMat],
+  [new THREE.CylinderGeometry(0.15, 0.15, 0.35, 12).rotateX(Math.PI / 2).translate(0, 0.05, 2.55), oliveMat],
+  [box(0.4, 0.42, 0.8, [0, 0, -0.2]), oliveMat],
+  [box(1.5, 0.95, 0.05, [0, 0.15, 0.55]), oliveMat],
+]);
+const CARRIAGE = bake([
+  [limb([-0.75, 0.55, 0], [0.75, 0.55, 0], 0.06, 0.06), oliveMat],
+  [limb([0, 0.62, 0], [-0.45, 0.06, -1.9], 0.07, 0.06), oliveMat],
+  [limb([0, 0.62, 0], [0.45, 0.06, -1.9], 0.07, 0.06), oliveMat],
+  [box(0.5, 0.45, 0.5, [0, 0.78, 0]), oliveMat],
+  ...[-0.75, 0.75].map((x) => [new THREE.CylinderGeometry(0.55, 0.55, 0.14, 20).rotateZ(Math.PI / 2).translate(x, 0.55, 0), ironMat]),
+]);
+
+// ───────────────────────── squad: actions & fire control (deterministic, loops every 8 s) ─────────────────────────
 const terrainZ = (t) => (((t * SPEED) % P) + P) % P;
 const WINDOW = { front: [6, 72], back: [-72, -6] }; // where a shooter must be to open fire
-const FIRE = [];
-{
-  const add = (u, tf, k) => {
-    const r = rng(1000 + u * 97 + k * 13);
-    FIRE.push({ u, tf: ((tf % LOOP) + LOOP) % LOOP, jit: [(r() - 0.5) * 0.6, (r() - 0.5) * 0.5, (r() - 0.5) * 0.6], seed: 5000 + u * 131 + k });
-  };
-  unicorns.forEach((u, i) => {
-    const base = [0.3, 1.1, 2.2, 4.6, 3.0, 0.5][i];
-    if (u.kind === 'gun') for (let b = 0; b < 3; b++) for (let r = 0; r < 6; r++) add(i, base + (b * LOOP) / 3 + r * 0.085, b * 10 + r);
-    else for (let s = 0; s < 2; s++) add(i, base + s * 4 + (u.kind === 'artillery' ? 0.7 * s : 0), s);
-  });
+const WEAPON = {
+  rifle: { speed: 150, loft: 0, strength: 0.45, muzzle: [0.12, -0.035, -0.9], flash: 0.5, smoke: 0.5, type: 'tracer' },
+  mg: { speed: 135, loft: 0, strength: 0.6, muzzle: [0.13, -0.04, -1.08], flash: 0.75, smoke: 0.7, type: 'tracer' },
+  rpg: { speed: 34, loft: 0.05, strength: 1.3, muzzle: [0.14, 0.07, -0.86], flash: 1.2, smoke: 1.1, type: 'rocket' },
+  arty: { speed: 46, loft: 0.12, strength: 1.7, muzzle: 2.7, flash: 2.4, smoke: 1.8, type: 'shell' },
+};
+const WEAPON_OF = { rifle: 'rifle', kneel: 'rifle', runner: 'rifle', mg: 'mg', rpg: 'rpg', arty: 'arty' };
+const KIT_OF = { rifle: 'rifle', kneel: 'rifle', runner: 'rifle', mg: 'mg', rpg: 'rpg', arty: 'loader' };
+const ROLE_FIRE = {
+  rifle: (b) => [0, 1, 2, 3].flatMap((k) => [0, 1, 2].map((r) => b + k * 2 + r * 0.1)),
+  kneel: (b) => [0, 1, 2, 3, 4, 5].map((k) => b + (k * LOOP) / 6),
+  mg: (b) => [0, 1].flatMap((k) => Array.from({ length: 8 }, (_, r) => b + k * 4 + r * 0.075)),
+  rpg: (b) => [b, b + 4],
+  runner: () => [2.65, 6.65].flatMap((s) => [0, 1, 2, 3].map((r) => s + r * 0.12)),
+  arty: (b) => [b, b + 4],
+};
+const FIRE_BASE = [0.2, 0.9, 0, 1.7, 0.5, 2.6, 1.1, 3.1, 0.6, 0.4, 2.2, 0];
+
+// scouts: sprint, stop & fire, sprint back, stop & fire
+function runnerCurve(t) {
+  const tt = ((t % LOOP) + LOOP) % LOOP;
+  const leg = (a, b, from, to, dir) => { const k = (tt - a) / (b - a), e = k * k * (3 - 2 * k); return { u: lerp(from, to, e), run: Math.sin(Math.PI * k), dir, phi: TAU * 4 * e }; };
+  if (tt < 2.4) return leg(0, 2.4, -1, 1, 1);
+  if (tt < 4) return { u: 1, run: 0, dir: 1, phi: 0 };
+  if (tt < 6.4) return leg(4, 6.4, 1, -1, -1);
+  return { u: -1, run: 0, dir: -1, phi: 0 };
 }
+function memberLocal(m, t, out = {}) {
+  let x = m.x, z = m.zl, run = 0, dir = 0, phi = 0;
+  if (m.role === 'runner') { const r = runnerCurve(t); z += RUN_AMP * r.u; run = r.run; dir = r.dir; phi = r.phi; }
+  if (m.role === 'rifle') x += Math.sign(m.x) * 0.9 * Math.sin((TAU * t * 2) / LOOP); // side-step while firing
+  return Object.assign(out, { x, z, y: height(x, z) - 0.03, run, dir, phi });
+}
+const pivotH = (m) => (m.role === 'kneel' ? 0.52 : HIP) + 0.04 + SHOULDER;
+function sinceLast(m, t) {
+  const tt = ((t % LOOP) + LOOP) % LOOP;
+  let last = -Infinity;
+  for (const f of m.times) if (f <= tt && f > last) last = f;
+  if (last === -Infinity) last = Math.max(...m.times) - LOOP;
+  return tt - last;
+}
+
 const V = () => new THREE.Vector3();
-function mountWorld(u, z, out) { return out.copy(u.mount).applyAxisAngle(Y_AXIS, u.yaw).multiplyScalar(U_SCALE).add(tmp.set(u.x, u.y, z)); }
-function aimPoint(u, M, t, out) {
+const lerpAngle = (a, b, k) => a + ((((b - a) % TAU) + TAU * 1.5) % TAU - Math.PI) * k;
+function aimPoint(W, M, t, out) {
   shieldCenter(t, out);
-  return out.y += M.distanceTo(out) * WEAPON[u.kind].loft, out;
+  return (out.y += M.distanceTo(out) * W.loft), out;
 }
+const yawOf = (d) => Math.atan2(-d.x, -d.z);
+const pitchOf = (d) => Math.asin(Math.max(-1, Math.min(1, d.y)));
+
+// build every member's tiled copies
+const FIRE = [];
+SQUAD.forEach((m, mi) => {
+  m.weapon = WEAPON_OF[m.role];
+  m.times = ROLE_FIRE[m.role](FIRE_BASE[mi]).map((tf) => ((tf % LOOP) + LOOP) % LOOP).sort((a, b) => a - b);
+  m.times.forEach((tf, k) => {
+    const r = rng(1000 + mi * 97 + k * 13);
+    FIRE.push({ m: mi, tf, jit: [(r() - 0.5) * 0.6, (r() - 0.5) * 0.5, (r() - 0.5) * 0.6], seed: 5000 + mi * 131 + k });
+  });
+  if (m.role === 'arty') {
+    m.y0 = height(m.x, m.zl) - 0.05;
+    const side = Math.sign(m.x);
+    m.loader = { x: m.x - side * 1.6, z: m.zl + 4.2 }; // beside the breech, river side
+    m.loader.y = height(m.loader.x, m.loader.z) - 0.03;
+  }
+  m.copies = COPIES.map((j) => {
+    const rig = buildSoldier(m.species, KIT_OF[m.role]);
+    terrain.add(rig.root);
+    const c = { j, rig, kick: 0 };
+    if (m.role === 'arty') {
+      c.piece = new THREE.Group();
+      c.piece.position.set(m.x, m.y0, m.zl + P * j);
+      c.piece.scale.setScalar(ARTY_S);
+      c.piece.rotation.y = -Math.sign(m.x) * 0.5;
+      addParts(c.piece, CARRIAGE);
+      c.pivot = new THREE.Group();
+      c.pivot.position.y = 1.0;
+      c.barrel = new THREE.Group();
+      addParts(c.barrel, HOWITZER);
+      c.pivot.add(c.barrel);
+      c.piece.add(c.pivot);
+      terrain.add(c.piece);
+    }
+    return c;
+  });
+});
+
+// ── pose one soldier for this frame ──
+function poseSoldier(m, rig, t, st, yaw, pitch, kick) {
+  const ph = (TAU * t) / LOOP;
+  let hipY = HIP + 0.008 * Math.sin(ph * 4 + m.i), lean = 0.1, fy = yaw, fp = pitch;
+  const [L, R] = rig.legs; // L = left (sd −1), R = right
+  L.thigh.rotation.set(0.14, 0, -0.07); L.knee.rotation.x = -0.22;
+  R.thigh.rotation.set(-0.1, 0, 0.07); R.knee.rotation.x = -0.05;
+  const since = sinceLast(m, t);
+  switch (m.role) {
+    case 'kneel':
+      hipY = 0.52; lean = 0.18;
+      L.thigh.rotation.set(1.45, 0, -0.12); L.knee.rotation.x = -1.5;
+      R.thigh.rotation.set(0.12, 0, 0.1); R.knee.rotation.x = -1.6;
+      break;
+    case 'rifle':
+      hipY -= 0.03;
+      for (const g of rig.legs) {
+        const lift = Math.max(0, Math.sin(ph * 4 + (g.sd > 0 ? Math.PI : 0)));
+        g.thigh.rotation.set(0.05 + 0.35 * lift, 0, g.sd * 0.12);
+        g.knee.rotation.x = -0.12 - 0.6 * lift;
+      }
+      break;
+    case 'mg': {
+      hipY = 0.9; lean = 0.16;
+      L.thigh.rotation.set(0.3, 0, -0.16); L.knee.rotation.x = -0.35;
+      R.thigh.rotation.set(-0.15, 0, 0.16); R.knee.rotation.x = -0.2;
+      const shake = since < 0.65 ? 1 - since / 0.65 : 0;
+      fp += shake * 0.025 * Math.sin(ph * 115);
+      fy += shake * 0.02 * Math.sin(ph * 89);
+      hipY += shake * 0.01 * Math.sin(ph * 131);
+      break;
+    }
+    case 'rpg': {
+      const low = smooth(0.25, 0.6, since) * (1 - smooth(2.0, 2.8, since)); // lower to reload, then shoulder again
+      fp = lerp(pitch, -0.75, low);
+      lean = 0.12 + 0.12 * low;
+      L.thigh.rotation.set(0.35, 0, -0.08); L.knee.rotation.x = -0.35;
+      R.thigh.rotation.set(-0.3, 0, 0.08); R.knee.rotation.x = -0.1;
+      break;
+    }
+    case 'runner': {
+      const r = smooth(0.02, 0.35, st.run);
+      for (const g of rig.legs) {
+        const a = st.phi + (g.sd > 0 ? Math.PI : 0);
+        g.thigh.rotation.x = lerp(g.thigh.rotation.x, 0.95 * Math.sin(a), r);
+        g.knee.rotation.x = lerp(g.knee.rotation.x, -0.2 - 1.15 * (0.5 + 0.5 * Math.sin(a - 1.6)), r);
+      }
+      hipY += r * (-0.06 + 0.06 * Math.abs(Math.sin(st.phi)));
+      lean += 0.32 * r;
+      fy = lerpAngle(yaw, st.dir > 0 ? Math.PI : 0, r);
+      fp = lerp(pitch, -0.6, r);
+      break;
+    }
+  }
+  rig.root.rotation.y = fy;
+  rig.hips.position.y = hipY;
+  rig.spine.rotation.x = -lean;
+  rig.aim.rotation.x = fp + lean + kick * 0.12;
+  rig.aim.position.z = kick * 0.06;
+  rig.head.rotation.x = fp * 0.35 + lean * 0.6;
+  rig.tail.rotation.set(-0.25 + 0.1 * Math.sin(ph * 3 + m.i), 0.4 * Math.sin(ph * 2 + m.i), 0);
+}
+// the bear gunner: bend, lift a shell, load the breech, step back as it fires
+function poseLoader(m, c, t, yaw) {
+  const rig = c.rig, since = sinceLast(m, t), ph = (TAU * t) / LOOP;
+  const crouch = smooth(0.7, 1.3, since) * (1 - smooth(1.9, 2.5, since));
+  const carry = smooth(1.9, 2.4, since) * (1 - smooth(3.3, 3.7, since));
+  const flinch = since < 0.5 ? 1 - since / 0.5 : 0;
+  rig.prop.visible = since > 1.15 && since < 3.55;
+  for (const g of rig.legs) {
+    g.thigh.rotation.set(0.95 * crouch + (g.sd < 0 ? 0.12 : -0.08), 0, g.sd * 0.08);
+    g.knee.rotation.x = -1.55 * crouch - 0.1;
+  }
+  const lean = 0.12 + 0.75 * crouch - 0.2 * flinch;
+  rig.root.rotation.y = yaw;
+  rig.hips.position.y = HIP - 0.32 * crouch + 0.008 * Math.sin(ph * 4 + m.i);
+  rig.spine.rotation.x = -lean;
+  rig.aim.rotation.x = lerp(lerp(-0.15, -0.9, crouch), 0.05, carry) + lean;
+  rig.aim.position.z = 0;
+  rig.head.rotation.x = 0.2 + lean * 0.4;
+  rig.tail.rotation.set(0, 0, 0);
+  return carry;
+}
+
 // Everything about one shot fired at time T: muzzle, flight time, where it hits the shield, how it bounces.
+const st0 = {};
 function resolve(s, T) {
-  const u = unicorns[s.u], W = WEAPON[u.kind], [a, b] = WINDOW[facing], off = terrainZ(T);
-  const j = COPIES.find((jj) => { const z = u.zl + P * jj + off; return z >= a && z <= b; });
+  const m = SQUAD[s.m], W = WEAPON[m.weapon], [a, b] = WINDOW[facing], off = terrainZ(T);
+  const st = m.role === 'arty' ? { x: m.x, y: m.y0, z: m.zl } : memberLocal(m, T, st0);
+  const j = COPIES.find((jj) => { const z = st.z + P * jj + off; return z >= a && z <= b; });
   if (j === undefined) return null;
-  const z = u.zl + P * j + off;
-  const M = mountWorld(u, z, V());
-  const dir = aimPoint(u, M, T, V()).sub(M).normalize();
-  const O = M.clone().addScaledVector(dir, W.muzzle * U_SCALE);
+  const z = st.z + P * j + off;
+  let O, dir;
+  if (m.role === 'arty') {
+    const M = V().set(st.x, st.y + 1.0 * ARTY_S, z);
+    dir = aimPoint(W, M, T, V()).sub(M).normalize();
+    O = M.clone().addScaledVector(dir, W.muzzle * ARTY_S);
+  } else {
+    const M = V().set(st.x, st.y + pivotH(m) * S, z);
+    dir = aimPoint(W, M, T, V()).sub(M).normalize();
+    O = V().set(...W.muzzle).multiplyScalar(S).applyEuler(new THREE.Euler(pitchOf(dir), yawOf(dir), 0, 'YXZ')).add(M);
+  }
   const dur = O.distanceTo(shieldCenter(T, V())) / W.speed;
   const C = shieldCenter(T + dur, V());
   const d = O.clone().sub(C).normalize().add(tmp.set(...s.jit)).normalize();
@@ -676,7 +934,7 @@ function resolve(s, T) {
   const n = V().set(local.x / RX ** 2, local.y / RY ** 2, local.z / RZ ** 2).normalize();
   const v = I.clone().sub(O).normalize();
   const R = v.clone().addScaledVector(n, -2 * v.dot(n)).normalize();
-  return { u, z, O, I, n, v, R, dir, dur, arc: (O.distanceTo(I) * W.loft) / 4, hitDir: V().set(local.x / RX, local.y / RY, local.z / RZ) };
+  return { m, W, j, O, I, n, v, R, dir, dur, arc: (O.distanceTo(I) * W.loft) / 4, hitDir: V().set(local.x / RX, local.y / RY, local.z / RZ) };
 }
 const flightPos = (e, s, out) => out.copy(e.O).lerp(e.I, s).add(tmp.set(0, 4 * s * (1 - s) * e.arc, 0));
 
@@ -719,21 +977,25 @@ function pool(n, make) {
 }
 const sprite = (map, color, additive) => new THREE.Sprite(new THREE.SpriteMaterial({ map, color, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending }));
 const tracerGeo = new THREE.CylinderGeometry(0.09, 0.09, 1, 6).rotateX(Math.PI / 2);
-const P_TRACER = pool(60, () => new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: lin(6, 3.2, 1.1), transparent: true })));
-const P_BALL = pool(10, () => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), ironMat); return m; });
+const rocketGeo = mergeGeometries([
+  new THREE.CylinderGeometry(0.09, 0.09, 0.7, 10).rotateX(Math.PI / 2),
+  new THREE.ConeGeometry(0.13, 0.35, 10).rotateX(-Math.PI / 2).translate(0, 0, -0.5),
+]);
+const P_TRACER = pool(90, () => new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: lin(6, 3.2, 1.1), transparent: true })));
+const P_ROCKET = pool(10, () => new THREE.Mesh(rocketGeo, oliveMat));
 const P_SHELL = pool(10, () => new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.7, 10).rotateX(Math.PI / 2), bronzeMat));
-const P_FLASH = pool(30, () => sprite(FIRE_TEX, lin(3, 2.2, 1.3), true));
-const P_GLOW = pool(40, () => sprite(GLOW_TEX, lin(3.5, 2, 0.8), true));
-const P_FIRE = pool(16, () => sprite(FIRE_TEX, lin(2.6, 1.6, 0.8), true));
-const P_SMOKE = pool(110, () => sprite(SMOKE_TEX, lin(0.42, 0.4, 0.39), false));
-const SPARK_MAX = 600;
+const P_FLASH = pool(40, () => sprite(FIRE_TEX, lin(3, 2.2, 1.3), true));
+const P_GLOW = pool(30, () => sprite(GLOW_TEX, lin(3.5, 2, 0.8), true));
+const P_FIRE = pool(24, () => sprite(FIRE_TEX, lin(2.6, 1.6, 0.8), true));
+const P_SMOKE = pool(200, () => sprite(SMOKE_TEX, lin(0.42, 0.4, 0.39), false));
+const SPARK_MAX = 800;
 const sparkGeo = new THREE.BufferGeometry();
 sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARK_MAX * 3), 3));
 sparkGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(SPARK_MAX * 3), 3));
 const sparks = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ size: 0.32, map: GLOW_TEX, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, vertexColors: true }));
 sparks.frustumCulled = false;
 fx.add(sparks);
-const POOLS = [P_TRACER, P_BALL, P_SHELL, P_FLASH, P_GLOW, P_FIRE, P_SMOKE];
+const POOLS = [P_TRACER, P_ROCKET, P_SHELL, P_FLASH, P_GLOW, P_FIRE, P_SMOKE];
 
 function smokePuff(pos, scale, opacity, rot) {
   const s = P_SMOKE.next();
@@ -749,27 +1011,49 @@ function glow(pool, pos, scale, opacity = 1) {
   g.material.opacity = opacity;
   return g;
 }
+function explode(s, e, ha, size) {
+  if (ha < 0.5) for (let i = 0; i < 3; i++) {
+    p1.copy(e.I).addScaledVector(e.n, (0.6 + ha * (2 + i)) * size).add(tmp.set(Math.sin(s.seed + i * 2) * ha * 2, Math.cos(s.seed + i) * ha * 1.5, 0));
+    glow(P_FIRE, p1, (1.5 + ha * 12) * (1 - i * 0.2) * size, Math.pow(1 - ha / 0.5, 1.5));
+  }
+  if (ha < 3.2) {
+    const k = ha / 3.2;
+    for (let i = 0; i < 3; i++) {
+      p1.copy(e.I).addScaledVector(e.n, (1 + ha * 1.2 + i * 0.6) * size).add(tmp.set((i - 1) * ha * 1.2, ha * 0.7, SPEED * ha * 0.6));
+      smokePuff(p1, (2 + ha * 3 + i * 0.6) * size, 0.55 * (1 - k) * smooth(0.05, 0.3, ha), s.seed + i * 1.3 + ha * 0.2);
+    }
+  }
+}
 
 const hits = [];
 let sparkCount = 0;
 const p1 = V(), p2 = V(), p3 = V();
-function drawShot(s, e, age) {
-  const kind = e.u.kind, W = WEAPON[kind], big = { gun: 0.6, cannon: 1.3, artillery: 1.8 }[kind];
-  const drift = SPEED * age; // anything left in the air moves with the ground
-  // the shooter's barrel kicks back
-  const zNow = e.z + drift;
-  if (age < 0.3) for (const c of e.u.copies) {
-    if (Math.abs(c.g.position.z + terrain.position.z - zNow) < 1) c.recoil = Math.max(c.recoil, (1 - age / 0.3) * (kind === 'gun' ? 0.08 : 0.3));
+function drawShot(s, e, age, t, T) {
+  const W = e.W, type = W.type, drift = SPEED * age; // anything left in the air moves with the ground
+  // whoever fired it kicks back (find the same physical copy, even across the 80 m wrap)
+  const jNow = e.j + (Math.floor((t * SPEED) / P) - Math.floor((T * SPEED) / P));
+  const kickDur = type === 'shell' ? 0.4 : type === 'rocket' ? 0.3 : 0.12;
+  if (age < kickDur) {
+    const c = e.m.copies.find((cc) => cc.j === jNow);
+    if (c) c.kick = Math.max(c.kick, 1 - age / kickDur);
   }
-  // muzzle flash + smoke
-  if (age < 0.07) glow(P_FLASH, p1.copy(e.O).addScaledVector(e.dir, big * 0.6), big * 2.2 * (1 - age * 6));
-  const sl = { gun: 0.8, cannon: 2.2, artillery: 2.8 }[kind];
+  // muzzle flash + smoke (and the RPG's backblast)
+  if (age < 0.06) glow(P_FLASH, p1.copy(e.O).addScaledVector(e.dir, W.flash * 0.4), W.flash * 2 * (1 - age * 7));
+  const sl = { tracer: 0.8, rocket: 2.4, shell: 2.8 }[type];
   if (age < sl) {
     const k = age / sl;
-    for (let i = 0; i < (kind === 'gun' ? 1 : 3); i++) {
-      p1.copy(e.O).addScaledVector(e.dir, (1 - Math.exp(-age * 5)) * big * (1 + i * 0.8));
+    for (let i = 0; i < (type === 'tracer' ? 1 : 3); i++) {
+      p1.copy(e.O).addScaledVector(e.dir, (1 - Math.exp(-age * 5)) * W.smoke * (1 + i * 0.8));
       p1.y += age * 0.6; p1.z += drift;
-      smokePuff(p1, big * (0.8 + i * 0.3) * (0.7 + k * 3), 0.5 * (1 - k) * smooth(0, 0.04, age), s.seed + i * 2.1 + age * 0.3);
+      smokePuff(p1, W.smoke * (0.8 + i * 0.3) * (0.7 + k * 3), 0.5 * (1 - k) * smooth(0, 0.04, age), s.seed + i * 2.1 + age * 0.3);
+    }
+    if (type === 'rocket') {
+      if (age < 0.08) glow(P_FLASH, p1.copy(e.O).addScaledVector(e.dir, -1.7 * S), 1.6 * (1 - age * 10));
+      for (let i = 0; i < 2; i++) {
+        p1.copy(e.O).addScaledVector(e.dir, -(1.6 + (1 - Math.exp(-age * 4)) * (2.5 + i * 1.5)) * S);
+        p1.y += age * 0.5; p1.z += drift;
+        smokePuff(p1, (1 + i * 0.4) * (0.8 + k * 2.6), 0.5 * (1 - k) * smooth(0, 0.05, age), s.seed + 7 + i);
+      }
     }
   }
   if (age < e.dur) {
@@ -777,34 +1061,32 @@ function drawShot(s, e, age) {
     const sp = age / e.dur;
     flightPos(e, sp, p1);
     flightPos(e, Math.min(1, sp + 0.02), p2);
-    if (kind === 'gun') {
+    if (type === 'tracer') {
       const tr = P_TRACER.next();
       tr.position.copy(p1);
       tr.lookAt(p2);
       tr.scale.set(1, 1, 4.5);
       tr.material.opacity = 1;
-    } else if (kind === 'cannon') {
-      P_BALL.next().position.copy(p1);
-      glow(P_GLOW, p1, 1.1, 0.35);
-      for (let i = 1; i <= 3; i++) if (sp - i * 0.05 > 0) smokePuff(flightPos(e, sp - i * 0.05, p3).setZ(p3.z + i * 0.4), 0.5 + i * 0.25, 0.25 / i, s.seed + i);
     } else {
-      const sh = P_SHELL.next();
-      sh.position.copy(p1);
-      sh.lookAt(p2);
-      glow(P_GLOW, p1, 1.6, 0.9);
-      for (let i = 1; i <= 5; i++) if (sp - i * 0.035 > 0) smokePuff(flightPos(e, sp - i * 0.035, p3).setZ(p3.z + i * 0.5), 0.6 + i * 0.3, 0.32 / Math.sqrt(i), s.seed + i);
+      const proj = (type === 'rocket' ? P_ROCKET : P_SHELL).next();
+      proj.position.copy(p1);
+      proj.lookAt(p2);
+      if (type === 'rocket') proj.rotateY(Math.PI); // nose leads
+      glow(P_GLOW, p1, type === 'rocket' ? 1.3 : 1.6, 0.9);
+      const n = type === 'rocket' ? 8 : 5, gap = type === 'rocket' ? 0.025 : 0.035;
+      for (let i = 1; i <= n; i++) if (sp - i * gap > 0) smokePuff(flightPos(e, sp - i * gap, p3).setZ(p3.z + i * 0.5), 0.55 + i * 0.28, 0.34 / Math.sqrt(i), s.seed + i);
     }
     return;
   }
   // ── it hit the shield. The shield wins. ──
   const ha = age - e.dur;
   if (ha < 1.2) hits.push({ dir: e.hitDir, age: ha, str: W.strength });
-  if (ha < 0.12) glow(P_FLASH, e.I, big * 3.2 * (1 - ha / 0.12), 1);
+  if (ha < 0.12) glow(P_FLASH, e.I, W.flash * 2.6 * (1 - ha / 0.12), 1);
   if (ha < 0.75) {
-    const r = rng(s.seed), n = { gun: 8, cannon: 14, artillery: 22 }[kind];
+    const r = rng(s.seed), n = { tracer: 7, rocket: 18, shell: 22 }[type];
     const fade = 1 - ha / 0.75;
     for (let i = 0; i < n && sparkCount < SPARK_MAX; i++) {
-      const sp = (6 + r() * 14) * (kind === 'gun' ? 0.8 : 1.2);
+      const sp = (6 + r() * 14) * (type === 'tracer' ? 0.8 : 1.2);
       tmp.set(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(1.3).add(e.R).normalize();
       p1.copy(e.I).addScaledVector(tmp, sp * ha);
       p1.y -= 4.9 * ha * ha;
@@ -813,61 +1095,63 @@ function drawShot(s, e, age) {
       sparkCount++;
     }
   }
-  if (kind === 'gun' && ha < 0.4) {
-    // ricochet
-    const tr = P_TRACER.next();
-    tr.position.copy(e.I).addScaledVector(e.R, 70 * ha + 1.5);
-    tr.lookAt(p2.copy(tr.position).add(e.R));
-    tr.scale.set(1, 1, 4.5);
-    tr.material.opacity = 1 - ha / 0.4;
-  } else if (kind === 'cannon' && ha < 2) {
-    // the ball bounces off and tumbles away
-    p1.copy(e.I).addScaledVector(e.R, 14 * ha).add(tmp.set(0, -4.9 * ha * ha, SPEED * 0.4 * ha));
-    P_BALL.next().position.copy(p1);
-    if (ha < 0.5) glow(P_GLOW, p1, 1.1, 0.35 * (1 - ha / 0.5));
-  } else if (kind === 'artillery') {
-    // shell detonates against the shield: fireball + smoke, nothing gets through
-    if (ha < 0.5) {
-      for (let i = 0; i < 3; i++) {
-        p1.copy(e.I).addScaledVector(e.n, 0.6 + ha * (2 + i)).add(tmp.set(Math.sin(s.seed + i * 2) * ha * 2, Math.cos(s.seed + i) * ha * 1.5, 0));
-        glow(P_FIRE, p1, (1.5 + ha * 12) * (1 - i * 0.2), Math.pow(1 - ha / 0.5, 1.5));
-      }
+  if (type === 'tracer') {
+    if (ha < 0.4) { // ricochet
+      const tr = P_TRACER.next();
+      tr.position.copy(e.I).addScaledVector(e.R, 70 * ha + 1.5);
+      tr.lookAt(p2.copy(tr.position).add(e.R));
+      tr.scale.set(1, 1, 4.5);
+      tr.material.opacity = 1 - ha / 0.4;
     }
-    if (ha < 3.2) {
-      const k = ha / 3.2;
-      for (let i = 0; i < 3; i++) {
-        p1.copy(e.I).addScaledVector(e.n, 1 + ha * 1.2 + i * 0.6).add(tmp.set((i - 1) * ha * 1.2, ha * 0.7, SPEED * ha * 0.6));
-        smokePuff(p1, 2 + ha * 3 + i * 0.6, 0.55 * (1 - k) * smooth(0.05, 0.3, ha), s.seed + i * 1.3 + ha * 0.2);
+  } else explode(s, e, ha, type === 'rocket' ? 0.75 : 1); // detonates on the shield, nothing gets through
+}
+
+const aimTmp = V(), pivotTmp = V(), dirTmp = V(), st1 = {};
+function poseSquad(t) {
+  const off = terrain.position.z;
+  for (const m of SQUAD) {
+    const W = WEAPON[m.weapon];
+    if (m.role === 'arty') {
+      for (const c of m.copies) {
+        c.pivot.getWorldPosition(pivotTmp);
+        c.pivot.lookAt(aimPoint(W, pivotTmp, t, aimTmp));
+        c.barrel.position.z = -c.kick * 0.35;
+        const lz = m.loader.z + P * c.j;
+        const carry = poseLoader(m, c, t, Math.atan2(-(m.x - m.loader.x), -(m.zl - 0.6 - m.loader.z)));
+        c.rig.root.position.set(m.loader.x, m.loader.y, lz);
+        c.rig.root.position.x += (m.x - m.loader.x) * 0.18 * carry; // steps in to load
       }
+      continue;
+    }
+    const st = memberLocal(m, t, st1);
+    for (const c of m.copies) {
+      c.rig.root.position.set(st.x, st.y, st.z + P * c.j);
+      pivotTmp.set(st.x, st.y + pivotH(m) * S, st.z + P * c.j + off);
+      dirTmp.copy(aimPoint(W, pivotTmp, t, aimTmp)).sub(pivotTmp).normalize();
+      poseSoldier(m, c.rig, t, st, yawOf(dirTmp), pitchOf(dirTmp), c.kick);
     }
   }
 }
 
-const aimTmp = V();
 function updateFire(t) {
   POOLS.forEach((p) => p.begin());
   hits.length = 0;
   sparkCount = 0;
-  unicorns.forEach((u) => u.copies.forEach((c) => (c.recoil = 0)));
+  for (const m of SQUAD) for (const c of m.copies) c.kick = 0;
+  terrain.updateMatrixWorld(true);
   for (const s of FIRE) {
     const base = s.tf + LOOP * Math.floor((t - s.tf) / LOOP);
     for (const T of [base, base - LOOP]) {
       const age = t - T;
       if (age > 5) continue;
       const e = resolve(s, T);
-      if (e) drawShot(s, e, age);
+      if (e) drawShot(s, e, age, t, T);
     }
   }
   sparkGeo.setDrawRange(0, sparkCount);
   sparkGeo.attributes.position.needsUpdate = true;
   sparkGeo.attributes.color.needsUpdate = true;
-  // every unicorn copy tracks the crow
-  terrain.updateMatrixWorld(true);
-  for (const u of unicorns) for (const c of u.copies) {
-    c.pivot.getWorldPosition(p1);
-    c.pivot.lookAt(aimPoint(u, p1, t, aimTmp));
-    c.barrel.position.z = -c.recoil;
-  }
+  poseSquad(t);
   // newest impacts → shield shader
   hits.sort((a, b) => a.age - b.age);
   const U = shield.material.uniforms;
@@ -996,7 +1280,8 @@ window.STAGE = {
     hidden.forEach((o) => (o.visible = false));
     scene.fog = null;
     scene.environment = neonEnv;
-    edgeMat.opacity = 0.35;
+    edgeMat.visible = true;
+    Object.assign(featherMat, HERO_FEATHER);
     dayLights.forEach((l) => (l.visible = false));
     heroLights.forEach(([l, k]) => (l.intensity = k));
     poseCrow(t);
@@ -1010,7 +1295,8 @@ window.STAGE = {
     hidden.forEach((o) => (o.visible = true));
     scene.fog = FOG;
     scene.environment = skyEnv;
-    edgeMat.opacity = 0.1;
+    edgeMat.visible = false;
+    Object.assign(featherMat, DAY_FEATHER);
     dayLights.forEach((l) => (l.visible = true));
     heroLights.forEach(([l]) => (l.intensity = 0));
   },
@@ -1018,6 +1304,16 @@ window.STAGE = {
   REEL_LEN,
   // Seamless loop frame at time t ∈ [0, LOOP)
   loop(t) { renderAt(t, 'loop'); },
+  // Preview helper: loop-world frame at t from an arbitrary camera.
+  inspect(t, pos, target) {
+    facing = 'front';
+    updateWorld(t);
+    updateFire(t);
+    camera.position.set(...pos);
+    camera.lookAt(...target);
+    finish.uniforms.uFade.value = 0;
+    composer.render();
+  },
   // Showreel frame at global time t ∈ [0, REEL_LEN)
   reel(t) {
     let acc = 0;
