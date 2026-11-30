@@ -27,6 +27,7 @@ const TAU = Math.PI * 2;
 const VIOLET = 0xa78bfa, CYAN = 0x22d3ee, PINK = 0xf472b6, AMBER = 0xfbbf24;
 const GREEN = VIOLET;
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
 // Low golden-hour sun down the valley behind the crow (+z), off to one side so the
 // crow stays readable against it.
 const SUN_DIR = new THREE.Vector3(-0.24, 0.22, 1).normalize();
@@ -430,13 +431,14 @@ const trails = wings.map(() => {
 const crowPos = (t, out = new THREE.Vector3()) => out.set(Math.sin((TAU * t) / LOOP) * 0.6, 1.2 - Math.sin((TAU * 6 * t) / LOOP) * 0.22, 0);
 function poseCrow(t) {
   const ph = (TAU * 6 * t) / LOOP; // 6 flaps per loop
+  const atk = crowAttack(t);         // strike pose: wings lift, head dips toward the target
   for (const w of wings) {
-    w.inner.rotation.z = w.side * (Math.sin(ph) * 0.55 + 0.08);
+    w.inner.rotation.z = w.side * (Math.sin(ph) * 0.55 + 0.08 + 0.3 * atk);
     w.outer.rotation.z = w.side * (Math.sin(ph - 0.7) * 0.5);
     w.inner.rotation.x = Math.sin(ph + 1.2) * 0.08;
   }
   crowPos(t, crow.position);
-  crow.rotation.set(Math.sin(ph + 0.6) * 0.04 - 0.05, Math.sin((TAU * t) / LOOP) * 0.08, Math.cos((TAU * t) / LOOP) * 0.14);
+  crow.rotation.set(Math.sin(ph + 0.6) * 0.04 - 0.05 - 0.15 * atk, Math.sin((TAU * t) / LOOP) * 0.08, Math.cos((TAU * t) / LOOP) * 0.14);
 }
 const tmp = new THREE.Vector3();
 function updateTrails(t) {
@@ -680,6 +682,7 @@ const SHELL_PROP = bake([[limb([0, -0.26, -0.18], [0, -0.26, -0.62], 0.09, 0.09,
 function buildSoldier(sp, kit) {
   const root = new THREE.Group();
   root.scale.setScalar(S);
+  root.rotation.order = 'YXZ'; // pitch (knock-down) after facing
   const hips = new THREE.Group();
   hips.position.y = HIP;
   root.add(hips);
@@ -824,7 +827,7 @@ SQUAD.forEach((m, mi) => {
 });
 
 // ── pose one soldier for this frame ──
-function poseSoldier(m, rig, t, st, yaw, pitch, kick) {
+function poseSoldier(m, rig, t, st, yaw, pitch, kick, knock = -1) {
   const ph = (TAU * t) / LOOP;
   let hipY = HIP + 0.008 * Math.sin(ph * 4 + m.i), lean = 0.1, fy = yaw, fp = pitch;
   const [L, R] = rig.legs; // L = left (sd −1), R = right
@@ -876,6 +879,20 @@ function poseSoldier(m, rig, t, st, yaw, pitch, kick) {
       fp = lerp(pitch, -0.6, r);
       break;
     }
+  }
+  // blown off their feet by the crow: flung back, flat on their back, then up again
+  rig.root.rotation.x = 0;
+  if (knock >= 0) {
+    const fling = smooth(0, 0.3, knock), down = fling * (1 - smooth(1.5, 2.5, knock));
+    const slide = 2.6 * fling * (1 - smooth(1.6, 2.6, knock));
+    rig.root.rotation.x = 1.45 * down;
+    rig.root.position.x += Math.sin(fy) * slide;
+    rig.root.position.z += Math.cos(fy) * slide;
+    rig.root.position.y += 1.1 * Math.sin(Math.PI * smooth(0, 0.35, knock));
+    for (const g of rig.legs) { g.thigh.rotation.x = lerp(g.thigh.rotation.x, 0.7 + 0.25 * g.sd, down); g.knee.rotation.x = lerp(g.knee.rotation.x, -0.5, down); }
+    lean = lerp(lean, -0.2, down);
+    fp = lerp(fp, 1.2 + 0.3 * Math.sin(ph * 24), down); // arms thrown up
+    kick = 0;
   }
   rig.root.rotation.y = fy;
   rig.hips.position.y = hipY;
@@ -1106,6 +1123,135 @@ function drawShot(s, e, age, t, T) {
   } else explode(s, e, ha, type === 'rocket' ? 0.75 : 1); // detonates on the shield, nothing gets through
 }
 
+// ───────────────────────── the crow strikes back ─────────────────────────
+// Twice a loop the crow's eyes flare, it charges at the beak and fires three energy bolts
+// at a soldier on the bank. The blast knocks them flat; they get back up and carry on.
+const STRIKE_TIMES = [1.7, 5.6];
+const STRIKE_SIDE = [-1, 1];                       // left bank, then right bank
+const STRIKE_WIN = { front: [10, 42], back: [-42, -10] };
+const BOLT_SPEED = 85, BOLTS = 3, BOLT_GAP = 0.08, KNOCK_LEN = 2.6;
+const BEAK_TIP = new THREE.Vector3(0, 0.24, -3.85);
+const EYES = [-1, 1].map((s) => new THREE.Vector3(s * 0.42, 0.55, -2.42));
+const strikeMemo = new Map();
+function strikeTarget(k, T) {
+  const off = terrainZ(T), [a, b] = STRIKE_WIN[facing], mid = (a + b) / 2, st = {};
+  let best = null, bd = Infinity;
+  for (const m of SQUAD) {
+    if (m.role === 'arty' || Math.sign(m.x) !== STRIKE_SIDE[k]) continue;
+    memberLocal(m, T, st);
+    for (const j of COPIES) {
+      const z = st.z + P * j + off;
+      if (z >= a && z <= b && Math.abs(z - mid) < bd) { bd = Math.abs(z - mid); best = { m, j }; }
+    }
+  }
+  return best;
+}
+// one bolt fired at time T: from the beak to the ground at the target's feet
+function resolveBolt(k, T) {
+  const key = `${facing}|${k}|${T.toFixed(4)}`;
+  if (strikeMemo.has(key)) return strikeMemo.get(key);
+  let e = null;
+  const tg = strikeTarget(k, T);
+  if (tg) {
+    const O = crowPos(T, V()).add(tmp.copy(BEAK_TIP).applyAxisAngle(X_AXIS, -0.05 - 0.15 * crowAttack(T)));
+    const st = {}, off = terrainZ(T);
+    const at = (tt) => { memberLocal(tg.m, tt, st); return V().set(st.x - Math.sign(st.x) * 1.4, st.y + 0.15, st.z + P * tg.j + off + SPEED * (tt - T)); };
+    let I = at(T), dur = O.distanceTo(I) / BOLT_SPEED;
+    I = at(T + dur);
+    dur = O.distanceTo(I) / BOLT_SPEED;
+    e = { m: tg.m, O, I, dur, Ti: T + dur, dir: I.clone().sub(O).normalize() };
+  }
+  strikeMemo.set(key, e);
+  return e;
+}
+const occurrences = (t0, t) => { const base = t0 + LOOP * Math.floor((t - t0) / LOOP); return [base, base - LOOP]; };
+// how long ago member mi was knocked down at time t (−1 if they're on their feet)
+function knockAge(mi, t) {
+  for (let k = 0; k < STRIKE_TIMES.length; k++) for (const T0 of occurrences(STRIKE_TIMES[k], t)) {
+    const e = resolveBolt(k, T0);
+    if (e && e.m.i === mi && t >= e.Ti && t - e.Ti < KNOCK_LEN) return t - e.Ti;
+  }
+  return -1;
+}
+// 0→1 around each strike: head dips, wings rise, eyes flare
+function crowAttack(t) {
+  let a = 0;
+  for (const s of STRIKE_TIMES) {
+    const dt = ((((t - s) % LOOP) + LOOP * 1.5) % LOOP) - LOOP / 2;
+    a = Math.max(a, smooth(-0.4, 0, dt) * (1 - smooth(0.3, 0.8, dt)));
+  }
+  return a;
+}
+const boltGeo = new THREE.CylinderGeometry(0.13, 0.13, 1, 8).rotateX(Math.PI / 2);
+const P_BOLT = pool(BOLTS * 2, () => new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: lin(7, 4.2, 1.4), transparent: true })));
+const P_RING = pool(BOLTS * 2, () => new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: lin(4, 2.4, 0.8), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })));
+const P_DUST = pool(BOLTS * 2 * 3 * 2, () => sprite(SMOKE_TEX, lin(0.2, 0.15, 0.1), false));
+POOLS.push(P_BOLT, P_RING, P_DUST);
+const DIRT = lin(0.24, 0.17, 0.1);
+
+function drawStrikes(t) {
+  const atk = crowAttack(t);
+  if (atk > 0.01) for (const eye of EYES) glow(P_GLOW, crow.localToWorld(p1.copy(eye)), 0.4 + 1.3 * atk, atk);
+  for (let k = 0; k < STRIKE_TIMES.length; k++) for (const T0 of occurrences(STRIKE_TIMES[k], t)) {
+    for (let b = 0; b < BOLTS; b++) {
+      const Tb = T0 + b * BOLT_GAP, age = t - Tb;
+      if (age < -0.4 || age > 3) continue;
+      const e = resolveBolt(k, Tb);
+      if (!e) continue;
+      if (age < 0) { // charging at the beak
+        if (b === 0) glow(P_FLASH, crow.localToWorld(p1.copy(BEAK_TIP)), 0.4 + 2.2 * (1 + age / 0.4), 0.5 + 0.5 * (1 + age / 0.4));
+        continue;
+      }
+      if (age < e.dur) { // bolt in flight
+        const bolt = P_BOLT.next();
+        bolt.position.copy(e.O).lerp(e.I, age / e.dur);
+        bolt.lookAt(p2.copy(bolt.position).add(e.dir));
+        bolt.scale.set(1, 1, 3.2);
+        bolt.material.opacity = 1;
+        glow(P_GLOW, bolt.position, 1.6, 1);
+        if (age < 0.06) glow(P_FLASH, e.O, 2.4 * (1 - age / 0.06));
+        continue;
+      }
+      // impact on the ground: blast, shock ring, flying dirt and smoke (all drift with the ground)
+      const ha = age - e.dur, drift = SPEED * ha, r = rng(9000 + k * 31 + b);
+      const at = (out) => out.copy(e.I).setZ(e.I.z + drift);
+      if (ha < 0.4) {
+        glow(P_FIRE, at(p1).setY(e.I.y + 0.6 + ha * 3), (2.5 + ha * 14) * (1 - b * 0.15), Math.pow(1 - ha / 0.4, 1.3));
+        if (ha < 0.1) glow(P_FLASH, at(p1).setY(e.I.y + 0.5), 5 * (1 - ha / 0.1));
+      }
+      if (ha < 0.65) {
+        const ring = P_RING.next();
+        at(ring.position).y += 0.1;
+        ring.scale.setScalar(1 + ha * 15);
+        ring.material.opacity = 1 - ha / 0.65;
+      }
+      if (ha < 1.2) {
+        const fade = 1 - ha / 1.2;
+        for (let i = 0; i < 16 && sparkCount < SPARK_MAX; i++) {
+          const vx = (r() - 0.5) * 9, vy = 5 + r() * 9, vz = (r() - 0.5) * 9;
+          at(p1).add(tmp.set(vx * ha, vy * ha - 4.9 * ha * ha, vz * ha));
+          if (p1.y < e.I.y) continue;
+          sparkGeo.attributes.position.array.set([p1.x, p1.y, p1.z], sparkCount * 3);
+          const hot = i % 3 === 0;
+          sparkGeo.attributes.color.array.set(hot ? [3.2 * fade, 2 * fade, 0.7 * fade] : [DIRT.r * fade, DIRT.g * fade, DIRT.b * fade], sparkCount * 3);
+          sparkCount++;
+        }
+      }
+      if (ha < 1.6) { // brown dust thrown up by the blast (kept small so the knock-down stays visible)
+        const kk = ha / 1.6;
+        for (let i = 0; i < 3; i++) {
+          at(p1).add(tmp.set((i - 1) * (0.6 + ha * 0.8), 0.5 + ha * (0.7 + i * 0.25), (r() - 0.5) * 1.2));
+          const sm = P_DUST.next();
+          sm.position.copy(p1);
+          sm.scale.setScalar(1.1 + ha * 2 + i * 0.3);
+          sm.material.opacity = 0.5 * Math.pow(1 - kk, 1.5) * smooth(0, 0.06, ha);
+          sm.material.rotation = k * 3 + b + i * 1.7 + ha * 0.3;
+        }
+      }
+    }
+  }
+}
+
 const aimTmp = V(), pivotTmp = V(), dirTmp = V(), st1 = {};
 function poseSquad(t) {
   const off = terrain.position.z;
@@ -1128,26 +1274,28 @@ function poseSquad(t) {
       c.rig.root.position.set(st.x, st.y, st.z + P * c.j);
       pivotTmp.set(st.x, st.y + pivotH(m) * S, st.z + P * c.j + off);
       dirTmp.copy(aimPoint(W, pivotTmp, t, aimTmp)).sub(pivotTmp).normalize();
-      poseSoldier(m, c.rig, t, st, yawOf(dirTmp), pitchOf(dirTmp), c.kick);
+      poseSoldier(m, c.rig, t, st, yawOf(dirTmp), pitchOf(dirTmp), c.kick, knockAge(m.i, t));
     }
   }
 }
 
 function updateFire(t) {
   POOLS.forEach((p) => p.begin());
+  strikeMemo.clear();
   hits.length = 0;
   sparkCount = 0;
   for (const m of SQUAD) for (const c of m.copies) c.kick = 0;
   terrain.updateMatrixWorld(true);
   for (const s of FIRE) {
-    const base = s.tf + LOOP * Math.floor((t - s.tf) / LOOP);
-    for (const T of [base, base - LOOP]) {
+    for (const T of occurrences(s.tf, t)) {
       const age = t - T;
       if (age > 5) continue;
+      if (knockAge(s.m, T) >= 0) continue; // knocked flat: no shot
       const e = resolve(s, T);
       if (e) drawShot(s, e, age, t, T);
     }
   }
+  drawStrikes(t);
   sparkGeo.setDrawRange(0, sparkCount);
   sparkGeo.attributes.position.needsUpdate = true;
   sparkGeo.attributes.color.needsUpdate = true;
@@ -1259,7 +1407,7 @@ function renderAt(t, shotName, local = t, dur = LOOP, fade = 0) {
   title.visible = showTitle;
   crow.visible = shield.visible = fx.visible = !showTitle;
   trails.forEach((l) => (l.visible = !showTitle));
-  if (!showTitle) updateFire(t);
+  updateFire(t); // the squad keeps moving even under the title (fx are hidden there)
   if (showTitle) {
     const k = ease(Math.min(1, local / 2.6));
     title.position.set(0, lerp(-14, 17, k), lerp(-95, -72, local / dur));

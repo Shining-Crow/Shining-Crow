@@ -71,7 +71,7 @@ ${gridRows}
 
 <td width="44%" align="center">
 
-<img src="assets/video/crow-realm.webp" width="100%" alt="Real-time 3D: a shielded iridescent crow flying down a forest valley, untouched by the rifles, RPGs and artillery of a special-forces squad of wolves, dogs, foxes, bears and unicorns"/>
+<img src="assets/video/crow-realm.webp" width="100%" alt="Real-time 3D: a shielded iridescent crow flying down a forest valley, untouched by the rifles, RPGs and artillery of a special-forces squad of wolves, dogs, foxes, bears and unicorns, which it blasts back"/>
 <br/><sub>Real-time 3D · Three.js · rendered from code</sub>
 
 </td>
