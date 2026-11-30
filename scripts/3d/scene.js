@@ -1,6 +1,10 @@
 // "Crow's Realm" — a deterministic Three.js scene rendered frame-by-frame.
 // Everything is a pure function of time, so renders are exact and the
 // 8-second `loop` shot repeats seamlessly (used for the animated WebP).
+//
+// The crow flies down a forested river valley at golden hour. Unicorns on the
+// banks open fire with machine guns, cannons and towed artillery — and every
+// round breaks harmlessly on the crow's shield. It never takes a hit.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -10,7 +14,6 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const q = new URLSearchParams(location.search);
 const W = Number(q.get('w')) || 960;
@@ -18,22 +21,23 @@ const H = Number(q.get('h')) || 960;
 
 const LOOP = 8;          // seconds — seamless loop length
 const SPEED = 10;        // world scroll speed (m/s); SPEED*LOOP = 80
-const P = 40;            // terrain period along z (divides 80)
-const SPAN = 80;         // period for floating objects (= SPEED*LOOP)
+const P = 80;            // terrain / forest / unicorn period along z (= SPEED*LOOP)
 const TAU = Math.PI * 2;
-// Iridescent palette: one colour per specialty.
 const VIOLET = 0xa78bfa, CYAN = 0x22d3ee, PINK = 0xf472b6, AMBER = 0xfbbf24;
-const DOMAIN = [VIOLET, CYAN, PINK, AMBER];
-const GREEN = VIOLET, MINT = 0xe9e5ff;
+const GREEN = VIOLET;
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+// Low golden-hour sun down the valley behind the crow (+z), off to one side so the
+// crow stays readable against it.
+const SUN_DIR = new THREE.Vector3(-0.24, 0.22, 1).normalize();
+const FOG_RGB = [0.44, 0.42, 0.42]; // linear; matches the hazy horizon
 
 const rng = (seed) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 const lerp = (a, b, t) => a + (b - a) * t;
-const wrapZ = (z0, t) => ((((z0 + t * SPEED) % SPAN) + SPAN) % SPAN) - 30; // [-30, 50)
-// Front-facing shots see objects behind the crow (+z); rear shots see them ahead (-z).
+const lin = (r, g, b) => new THREE.Color().setRGB(r, g, b); // linear working-space colour
+// Front-facing shots look back along +z (behind the crow); rear shots look ahead (−z).
 let facing = 'front';
-const edgeFade = (z) => (facing === 'front' ? smooth(2, 12, z) * (1 - smooth(36, 50, z)) : smooth(-30, -18, z) * (1 - smooth(-14, -6, z)));
 
 // ───────────────────────── renderer / composer ─────────────────────────
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: true });
@@ -41,15 +45,99 @@ renderer.setClearColor(0x000000, 0);
 renderer.setPixelRatio(1);
 renderer.setSize(W, H);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.95;
+renderer.toneMappingExposure = 0.85;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x0b0720, 0.0105);
+scene.fog = new THREE.FogExp2(lin(...FOG_RGB), 0.0042);
 const FOG = scene.fog;
-// Neon studio environment: darkness ringed by coloured light panels, so black
-// iridescent surfaces pick up cyan / pink / violet / amber reflections.
-{
+const camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 1200);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.4, 0.35, 1.4);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const finish = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uFade: { value: 0 }, uTime: { value: 0 }, uAspect: { value: W / H } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uFade, uTime, uAspect; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+    void main(){
+      vec2 d = vUv - .5; d.x *= uAspect;
+      float r = length(d);
+      vec2 off = d * .0018;
+      vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
+      c *= mix(1., smoothstep(1.15, .3, r), .7);
+      c += (h(vUv * 900. + uTime) - .5) * .012;
+      gl_FragColor = vec4(c * (1. - uFade), 1.);
+    }`,
+});
+composer.addPass(finish);
+
+// ───────────────────────── sky: atmosphere, real sun, clouds, far ridges ─────────────────────────
+function skyMaterial() {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide, fog: false, depthWrite: false,
+    uniforms: { uPhase: { value: 0 }, uSun: { value: SUN_DIR.clone() }, uFog: { value: new THREE.Vector3(...FOG_RGB) } },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `uniform float uPhase; uniform vec3 uSun, uFog; varying vec3 vDir;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+      float noise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f);
+        return mix(mix(hash(i), hash(i+vec2(1,0)), u.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y); }
+      float fbm(vec2 p){ float a = .5, s = 0.; for (int i = 0; i < 6; i++){ s += a*noise(p); p = p*2.03 + vec2(1.7,9.2); a *= .5; } return s; }
+      void main(){
+        vec3 d = normalize(vDir);
+        float y = d.y, mu = dot(d, uSun);
+        // Rayleigh-ish gradient: deep blue zenith, warm haze toward the sun, cool haze away from it
+        vec3 zenith = vec3(.03,.1,.34);
+        vec3 horizon = mix(vec3(.34,.42,.56), vec3(.8,.46,.22), pow(max(0., mu*.5+.5), 7.));
+        vec3 col = mix(horizon, zenith, pow(smoothstep(0., .6, max(y, 0.)), .55));
+        // Mie forward scattering around the sun
+        float m = max(mu, 0.);
+        col += vec3(1.,.66,.36) * (.15*pow(m, 10.) + .5*pow(m, 160.) + 2.*pow(m, 2200.));
+        // drifting clouds, lit gold where they face the sun
+        float cl = 0.;
+        if (y > 0.) {
+          vec2 uv = d.xz / (y + .1) * 1.3 + vec2(sin(uPhase), cos(uPhase)) * .025;
+          float n = fbm(uv * 1.1 + 3.);
+          cl = smoothstep(.5, .78, n) * smoothstep(0., .1, y) * (1. - smoothstep(.55, .95, y));
+          vec3 shade = mix(vec3(.30,.32,.40), vec3(.75,.72,.74), smoothstep(.5, .9, n));
+          vec3 lit = vec3(1.35,.85,.5) * (.4 + 2.2*pow(m, 6.));
+          col = mix(col, mix(shade, lit, .35 + .65*pow(m, 3.)), cl * .85);
+        }
+        // the sun: small white-hot disc with limb darkening
+        float disc = smoothstep(.99972, .99984, mu);
+        float limb = .75 + .25*smoothstep(.99972, .99995, mu);
+        col += vec3(1.,.93,.8) * disc * limb * 14. * (1. - cl*.8);
+        // distant hazy ridgelines (no seam: sampled around the unit circle)
+        vec2 ring = normalize(d.xz + 1e-5);
+        float ridge = .012 + .05*fbm(ring*2.2 + 7.) + .018*fbm(ring*9. + 2.);
+        float ridge2 = .004 + .03*fbm(ring*3.1 + 19.);
+        vec3 haze = mix(uFog, horizon, .5);
+        col = mix(col, mix(vec3(.16,.20,.27), haze, .62), smoothstep(ridge + .002, ridge - .002, y));
+        col = mix(col, mix(vec3(.10,.13,.12), haze, .45), smoothstep(ridge2 + .002, ridge2 - .002, y));
+        // below the horizon: haze over dark ground
+        col = mix(col, mix(uFog * .8, vec3(.03,.045,.03), smoothstep(-.02, -.35, y)), smoothstep(0., -.03, y));
+        gl_FragColor = vec4(col, 1.);
+      }`,
+  });
+}
+const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 64, 32), skyMaterial());
+sky.frustumCulled = false;
+scene.add(sky);
+
+// Image-based lighting from the same sky, so the crow's plumage reflects real daylight.
+const pmrem = new THREE.PMREMGenerator(renderer);
+const skyEnv = (() => {
+  const env = new THREE.Scene();
+  env.add(new THREE.Mesh(new THREE.SphereGeometry(100, 64, 32), skyMaterial()));
+  return pmrem.fromScene(env, 0.01).texture;
+})();
+// The neon "studio" environment is kept only for the transparent hero portrait.
+const neonEnv = (() => {
   const env = new THREE.Scene();
   env.background = new THREE.Color(0x020106);
   const light = (hex, k, pos, w, h) => {
@@ -63,151 +151,170 @@ const FOG = scene.fog;
   light(0xa78bfa, 3, [0, 11, 0], 14, 8);
   light(0xfbbf24, 3, [0, -4, -11], 10, 3);
   light(0x818cf8, 1.2, [0, 5, 11], 6, 4);
-  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(env, 0.02).texture;
-  void RoomEnvironment;
-}
-const camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 900);
-
-const composer = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.75, 0.45, 0.72);
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
-const finish = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uFade: { value: 0 }, uTime: { value: 0 }, uAspect: { value: W / H } },
-  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uFade, uTime, uAspect; varying vec2 vUv;
-    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
-    void main(){
-      vec2 d = vUv - .5; d.x *= uAspect;
-      float r = length(d);
-      vec2 off = d * .0035;
-      vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
-      c *= smoothstep(1.05, .35, r);
-      c += (h(vUv * 900. + uTime) - .5) * .01;
-      gl_FragColor = vec4(c * (1. - uFade), 1.);
-    }`,
-});
-composer.addPass(finish);
-
-// ───────────────────────── sky: aurora + stars ─────────────────────────
-const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(600, 48, 24),
-  new THREE.ShaderMaterial({
-    side: THREE.BackSide, fog: false, depthWrite: false,
-    uniforms: { uPhase: { value: 0 } },
-    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform float uPhase; varying vec3 vDir;
-      float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,37.719))) * 43758.5453); }
-      void main(){
-        float y = vDir.y;
-        vec3 col = mix(vec3(.03,.012,.06), vec3(.008,.006,.025), smoothstep(-.1,.6,y));
-        col += vec3(.25,.06,.2) * exp(-pow((y - .02) * 7., 2.)) * .5;
-        float a = 0.;
-        for (int k = 0; k < 3; k++) {
-          float fk = float(k);
-          float c = .16 + .07*fk + .05*sin(vDir.x*2.6 + vDir.z*1.4 + uPhase + fk*2.1);
-          float band = exp(-pow((y - c) * (16. - fk*3.), 2.));
-          float curtain = .55 + .45*sin(vDir.x*22. + vDir.z*9. + uPhase*2. + fk*1.7);
-          a += band * curtain * (.9 - fk*.22);
-        }
-        col += a * mix(mix(vec3(.13,.83,.93), vec3(.65,.55,.98), smoothstep(.12,.28,y)), vec3(.96,.45,.71), smoothstep(.28,.45,y)) * .3;
-        vec3 g = floor(vDir * 380.);
-        float s = step(.9975, h(g)) * smoothstep(0.,.25,y);
-        col += s * (.5 + .5*sin(uPhase*3. + h(g+1.)*6.283)) * vec3(.9,1.,.95) * 1.4;
-        gl_FragColor = vec4(col, 1.);
-      }`,
-  })
-);
-scene.add(sky);
-
-// ───────────────────────── celestial: moon (+z) & portal (-z) ─────────────────────────
-const basic = (color, opacity = 1) => new THREE.MeshBasicMaterial({ color, fog: false, transparent: opacity < 1, opacity });
-const moon = new THREE.Group();
-moon.position.set(0, 30, 190);
-// synthwave sun: gold→pink gradient with stripe cut-outs
-moon.add(new THREE.Mesh(new THREE.CircleGeometry(22, 64), new THREE.ShaderMaterial({
-  side: THREE.DoubleSide, fog: false,
-  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: `varying vec2 vUv; void main(){
-    float y = vUv.y; vec3 col = mix(vec3(.95,.25,.6), vec3(1.,.82,.35), smoothstep(.1,.9,y));
-    if (y < .48) { float st = fract(y * 16.); if (st < (.48 - y) * 1.6) discard; }
-    gl_FragColor = vec4(col * 1.25, 1.); }`,
-})));
-const moonRing1 = new THREE.Mesh(new THREE.TorusGeometry(28, 0.3, 8, 128), basic(PINK));
-const moonRing2 = new THREE.Mesh(new THREE.TorusGeometry(34, 0.15, 8, 128), basic(CYAN, 0.6));
-moonRing1.rotation.x = 0.3; moonRing2.rotation.x = -0.4;
-moon.add(moonRing1, moonRing2);
-scene.add(moon);
-
-const portal = new THREE.Group();
-portal.position.set(0, 24, -220);
-const pr1 = new THREE.Mesh(new THREE.TorusGeometry(36, 0.9, 8, 6), basic(CYAN));
-const pr2 = new THREE.Mesh(new THREE.TorusGeometry(30, 0.3, 8, 128), basic(PINK));
-const pr3 = new THREE.Mesh(new THREE.TorusGeometry(42, 0.2, 8, 128), basic(VIOLET, 0.6));
-const pcore = new THREE.Mesh(new THREE.CircleGeometry(29, 64), new THREE.MeshBasicMaterial({ color: 0x3b1d73, fog: false, transparent: true, opacity: 0.45 }));
-portal.add(pr1, pr2, pr3, pcore);
-scene.add(portal);
+  return pmrem.fromScene(env, 0.02).texture;
+})();
+scene.environment = skyEnv;
 
 // ───────────────────────── lights ─────────────────────────
-scene.add(new THREE.HemisphereLight(0x9d8cff, 0x05030a, 0.3));
-const keyLight = new THREE.DirectionalLight(0xffd2b0, 0.5);
-keyLight.position.set(-20, 30, 60);
-scene.add(keyLight);
-const rim = new THREE.DirectionalLight(CYAN, 1.8);
-rim.position.set(10, 8, -60);
-scene.add(rim);
-const eyeLight = new THREE.PointLight(AMBER, 0, 6, 2); // eyes glow via bloom; a real light here hot-spots the wings
+const hemi = new THREE.HemisphereLight(lin(0.55, 0.68, 1.0), lin(0.12, 0.14, 0.07), 1.1);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(lin(1.0, 0.8, 0.58), 3.4);
+sun.target.position.set(0, -5, 40);
+sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 220);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 40, bottom: -40, near: 20, far: 480 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.06;
+scene.add(sun, sun.target);
+// soft sky fill from the camera side so the crow's face isn't lost against the sun
+const fill = new THREE.DirectionalLight(lin(0.62, 0.74, 1.0), 0.9);
+fill.position.set(-8, 10, -40);
+scene.add(fill);
+const eyeLight = new THREE.PointLight(AMBER, 0, 6, 2);
 scene.add(eyeLight);
+// neon rig — used only by the hero portrait
+const dirLight = (color, x, y, z) => { const l = new THREE.DirectionalLight(color, 1); l.position.set(x, y, z); return l; };
+const heroLights = [
+  [new THREE.HemisphereLight(0x9d8cff, 0x05030a, 1), 0.3],
+  [dirLight(0xffd2b0, -20, 30, 60), 0.5],
+  [dirLight(CYAN, 10, 8, -60), 1.8],
+  [dirLight(0xfff1e0, -12, 10, -22), 1.6],
+];
+heroLights.forEach(([l]) => { l.intensity = 0; scene.add(l); });
+const dayLights = [hemi, sun, fill];
 
-// ───────────────────────── terrain (periodic in z) ─────────────────────────
+// ───────────────────────── terrain: forested river valley (periodic in z) ─────────────────────────
 function height(x, z) {
-  const w = TAU / P;
-  const canyon = Math.pow(Math.abs(x) / 13, 1.9) * 4.2;
-  const r = Math.sin(x * 0.33 + Math.sin(z * w) * 1.6) * 1.3 + Math.sin(z * w * 2 + x * 0.21) * 0.9 + Math.sin(z * w * 3 - x * 0.47) * 0.55;
-  return -6 + canyon + r * (0.35 + Math.min(1, Math.abs(x) / 9));
+  const w = TAU / P, ax = Math.abs(x);
+  const valley = 10 * smooth(4, 34, ax) + Math.max(0, ax - 34) * 0.14;
+  const hills = (Math.sin(x * 0.13 + Math.sin(z * w) * 1.6) * 1.0 + Math.sin(z * w * 2 + x * 0.09) * 0.8
+    + Math.sin(z * w * 3 - x * 0.21) * 0.5 + Math.sin(x * 0.37 + z * w * 5) * 0.25) * smooth(4, 14, ax) * (1 + ax / 30);
+  return -7 + valley + hills * 1.3;
 }
-const terrainGeo = new THREE.PlaneGeometry(220, 400, 140, 280);
-terrainGeo.rotateX(-Math.PI / 2);
+const WATER_Y = -6.3;
+const terrainGeo = new THREE.PlaneGeometry(340, 560, 170, 320).rotateX(-Math.PI / 2);
 {
   const pos = terrainGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, height(pos.getX(i), pos.getZ(i)));
   terrainGeo.computeVertexNormals();
+  // forest floor / moss / mud banks / rock on the steep bits
+  const nrm = terrainGeo.attributes.normal, col = new Float32Array(pos.count * 3);
+  const moss = lin(0.03, 0.055, 0.018), floor = lin(0.045, 0.04, 0.022), mud = lin(0.07, 0.058, 0.04), rock = lin(0.11, 0.1, 0.09), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const n = 0.5 + 0.5 * Math.sin(x * 0.71 + Math.sin(z * TAU / P * 7) * 2) * Math.sin(z * TAU / P * 11 - x * 0.43);
+    c.copy(moss).lerp(floor, n);
+    c.lerp(mud, 1 - smooth(WATER_Y + 0.2, WATER_Y + 1.4, y));
+    c.lerp(rock, smooth(0.86, 0.7, nrm.getY(i)));
+    c.toArray(col, i * 3);
+  }
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
 }
 const terrain = new THREE.Group();
-terrain.add(new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ color: 0x0c0920, roughness: 0.85, metalness: 0.2, flatShading: true })));
-const wireGeo = new THREE.WireframeGeometry(terrainGeo);
-{
-  // spectrum by distance from the canyon centre: cyan → violet → pink
-  const p = wireGeo.attributes.position, col = new Float32Array(p.count * 3);
-  const ca = new THREE.Color(CYAN), cb = new THREE.Color(VIOLET), cc = new THREE.Color(PINK), tc = new THREE.Color();
-  for (let i = 0; i < p.count; i++) {
-    const k = Math.min(1, Math.abs(p.getX(i)) / 36);
-    (k < 0.5 ? tc.lerpColors(ca, cb, k * 2) : tc.lerpColors(cb, cc, k * 2 - 1)).toArray(col, i * 3);
+const ground = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+ground.receiveShadow = true;
+terrain.add(ground);
+
+// river: glossy water with a tiling ripple normal map that flows seamlessly
+function rippleNormals(size = 256) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d'), img = x.createImageData(size, size);
+  const hgt = (u, v) => { // integer frequencies → tiles perfectly
+    const a = TAU * u, b = TAU * v;
+    return Math.sin(a * 3 + Math.sin(b * 2) * 1.5) * 0.5 + Math.sin(b * 7 + a * 2) * 0.35 + Math.sin(a * 11 - b * 5) * 0.18 + Math.sin(b * 17 + Math.sin(a * 4) * 2) * 0.1;
+  };
+  const e = 1 / size;
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const u = i / size, v = j / size;
+    const dx = (hgt(u + e, v) - hgt(u - e, v)) * 0.5, dy = (hgt(u, v + e) - hgt(u, v - e)) * 0.5;
+    const n = new THREE.Vector3(-dx, -dy, 0.45).normalize();
+    const k = (j * size + i) * 4;
+    img.data[k] = (n.x * 0.5 + 0.5) * 255; img.data[k + 1] = (n.y * 0.5 + 0.5) * 255; img.data[k + 2] = (n.z * 0.5 + 0.5) * 255; img.data[k + 3] = 255;
   }
-  wireGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.NoColorSpace;
+  return t;
 }
-const wire = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.2 }));
-wire.position.y = 0.02;
-terrain.add(wire);
-// glowing river of light along the canyon floor
-const river = new THREE.Mesh(
-  new THREE.PlaneGeometry(3.2, 400, 1, 1).rotateX(-Math.PI / 2),
-  new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uOff: { value: 0 } },
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform float uOff; varying vec2 vUv;
-      void main(){
-        float edge = smoothstep(.5, .0, abs(vUv.x - .5));
-        float dash = .45 + .55 * smoothstep(.35, .5, fract(vUv.y * 40. - uOff));
-        gl_FragColor = vec4(mix(vec3(.98,.45,.71), vec3(1.,.75,.3), dash) * edge * dash * .6, edge * .6);
-      }`,
-  })
+const waterNormals = rippleNormals();
+waterNormals.repeat.set(2, 70); // 8 m per tile along z → aligns with the 80 m period
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(14, 560).rotateX(-Math.PI / 2),
+  new THREE.MeshPhysicalMaterial({ color: lin(0.012, 0.028, 0.032), roughness: 0.16, metalness: 0, specularIntensity: 0.35, normalMap: waterNormals, normalScale: new THREE.Vector2(0.35, 0.35), envMapIntensity: 1.3 })
 );
-river.position.y = -5.2;
-terrain.add(river);
+water.position.y = WATER_Y;
+water.receiveShadow = true;
+terrain.add(water);
 scene.add(terrain);
+
+// ───────────────────────── unicorn battery (positions in terrain-local space) ─────────────────────────
+const U_SCALE = 1.5;
+const COPIES = [-2, -1, 0, 1]; // tiled copies of each unicorn, 80 m apart
+const UNI = [
+  { kind: 'gun', x: -11, zl: 10 },
+  { kind: 'cannon', x: 12, zl: 22 },
+  { kind: 'artillery', x: -13, zl: 36 },
+  { kind: 'gun', x: 11.5, zl: 50 },
+  { kind: 'cannon', x: -11.5, zl: 63 },
+  { kind: 'artillery', x: 13, zl: 75 },
+].map((u) => ({ ...u, y: height(u.x, u.zl) - 0.05, yaw: Math.sign(u.x) * (Math.PI / 2 - 0.35) }));
+
+// ───────────────────────── forest (instanced, periodic in z) ─────────────────────────
+function tint(g, top, bottom) {
+  g = g.index ? g.toNonIndexed() : g;
+  const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  g.computeBoundingBox();
+  const { min, max } = g.boundingBox;
+  for (let i = 0; i < p.count; i++) c.copy(bottom).lerp(top, (p.getY(i) - min.y) / (max.y - min.y || 1)).toArray(col, i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+const BARK = lin(0.05, 0.032, 0.02);
+const coniferGeo = mergeGeometries([
+  tint(new THREE.CylinderGeometry(0.1, 0.17, 1.5, 6).translate(0, 0.75, 0), BARK, BARK),
+  tint(new THREE.ConeGeometry(1.3, 2.5, 9).translate(0, 2.2, 0), lin(0.03, 0.07, 0.03), lin(0.012, 0.03, 0.014)),
+  tint(new THREE.ConeGeometry(1.0, 2.2, 9).translate(0, 3.35, 0), lin(0.035, 0.08, 0.035), lin(0.015, 0.035, 0.016)),
+  tint(new THREE.ConeGeometry(0.62, 1.9, 9).translate(0, 4.4, 0), lin(0.045, 0.095, 0.04), lin(0.02, 0.045, 0.02)),
+]);
+const broadGeo = mergeGeometries([
+  tint(new THREE.CylinderGeometry(0.13, 0.22, 2.2, 6).translate(0, 1.1, 0), BARK, BARK),
+  tint(new THREE.IcosahedronGeometry(1.35, 1).translate(0, 3.0, 0), lin(0.07, 0.12, 0.03), lin(0.025, 0.05, 0.015)),
+  tint(new THREE.IcosahedronGeometry(1.0, 1).translate(0.75, 2.55, 0.35), lin(0.06, 0.11, 0.03), lin(0.02, 0.045, 0.012)),
+  tint(new THREE.IcosahedronGeometry(0.95, 1).translate(-0.65, 2.7, -0.4), lin(0.065, 0.115, 0.03), lin(0.022, 0.048, 0.014)),
+]);
+const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
+{
+  const rt = rng(7);
+  const kinds = [[], []];
+  const periodicDZ = (a, b) => { const d = Math.abs(a - b) % P; return Math.min(d, P - d); };
+  for (let n = 0; n < 1800; n++) {
+    const x = (rt() * 2 - 1) * 165, zl = rt() * P, ax = Math.abs(x);
+    const r1 = rt(), r2 = rt(), r3 = rt(), r4 = rt();
+    if (ax < 10) continue;
+    if (ax > 75 && r1 < 0.45) continue;
+    if (UNI.some((u) => Math.hypot(u.x - x, periodicDZ(u.zl, zl)) < 7.5)) continue;
+    const s = (ax < 18 ? 1.1 : 1.4) + r2 * 1.1;
+    kinds[r3 < 0.72 ? 0 : 1].push({ x, zl, s, yaw: r4 * TAU, tilt: (r1 - 0.5) * 0.08, tone: 0.75 + r2 * 0.5 });
+  }
+  const m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), e = new THREE.Euler(), c = new THREE.Color();
+  [coniferGeo, broadGeo].forEach((geo, k) => {
+    const list = [];
+    for (const t of kinds[k]) for (let j = -3; j <= 3; j++) { const z = t.zl + P * j; if (Math.abs(z) < 276) list.push({ ...t, z }); }
+    const mesh = new THREE.InstancedMesh(geo, treeMat, list.length);
+    list.forEach((t, i) => {
+      qq.setFromEuler(e.set(t.tilt, t.yaw, t.tilt * 0.6));
+      m4.compose(new THREE.Vector3(t.x, height(t.x, t.z) - 0.25, t.z), qq, new THREE.Vector3(t.s, t.s * (0.9 + t.tone * 0.25), t.s));
+      mesh.setMatrixAt(i, m4);
+      mesh.setColorAt(i, c.setRGB(t.tone, t.tone * (0.95 + (t.tone - 0.75) * 0.2), t.tone * 0.9));
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    terrain.add(mesh);
+  });
+}
 
 // ───────────────────────── the crow ─────────────────────────
 // Black feathers with a thin-film sheen — that's what makes a crow "shine".
@@ -218,7 +325,7 @@ const featherMat = crowMat.clone();
 featherMat.roughness = 0.6;
 featherMat.metalness = 0.55;
 featherMat.clearcoat = 0.25;
-const edgeMat = new THREE.LineBasicMaterial({ color: 0xc4b5fd, transparent: true, opacity: 0.35 });
+const edgeMat = new THREE.LineBasicMaterial({ color: 0xc4b5fd, transparent: true, opacity: 0.1 });
 function part(geo, parent, mat = crowMat, edgeAngle = 1) {
   parent.add(new THREE.Mesh(geo, mat));
   parent.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, edgeAngle), edgeMat));
@@ -288,21 +395,20 @@ for (const side of [-1, 1]) {
 }
 scene.add(crow);
 
-// wing-tip light trails
+// wing-tip trail positions (kept for timing; not drawn in the daylight scene)
 const TRAIL_N = 46;
 const trails = wings.map(() => {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_N * 3), 3));
   const col = new Float32Array(TRAIL_N * 3);
-  const ta = new THREE.Color(CYAN), tb = new THREE.Color(PINK), tc2 = new THREE.Color();
-  for (let i = 0; i < TRAIL_N; i++) { const f = 1 - i / TRAIL_N; tc2.lerpColors(ta, tb, i / TRAIL_N).multiplyScalar(f).toArray(col, i * 3); }
+  for (let i = 0; i < TRAIL_N; i++) { const f = Math.pow(1 - i / TRAIL_N, 1.5) * 0.28; col.set([f, f * 1.02, f * 1.06], i * 3); }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const l = new THREE.Line(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending }));
+  const l = new THREE.Line(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
   l.frustumCulled = false;
-  scene.add(l);
   return l;
 });
 
+const crowPos = (t, out = new THREE.Vector3()) => out.set(Math.sin((TAU * t) / LOOP) * 0.6, 1.2 - Math.sin((TAU * 6 * t) / LOOP) * 0.22, 0);
 function poseCrow(t) {
   const ph = (TAU * 6 * t) / LOOP; // 6 flaps per loop
   for (const w of wings) {
@@ -310,7 +416,7 @@ function poseCrow(t) {
     w.outer.rotation.z = w.side * (Math.sin(ph - 0.7) * 0.5);
     w.inner.rotation.x = Math.sin(ph + 1.2) * 0.08;
   }
-  crow.position.set(Math.sin((TAU * t) / LOOP) * 0.6, 1.2 - Math.sin(ph) * 0.22, 0);
+  crowPos(t, crow.position);
   crow.rotation.set(Math.sin(ph + 0.6) * 0.04 - 0.05, Math.sin((TAU * t) / LOOP) * 0.08, Math.cos((TAU * t) / LOOP) * 0.14);
 }
 const tmp = new THREE.Vector3();
@@ -330,131 +436,445 @@ function updateTrails(t) {
   crow.updateMatrixWorld(true);
 }
 
-// ───────────────────────── voxel invaders ─────────────────────────
-const SPRITES = [
-  ['00100000100', '00010001000', '00111111100', '01101110110', '11111111111', '10111111101', '10100000101', '00011011000'],
-  ['0011111100', '0111111110', '1101101011', '1111111111', '0010110100', '0101001010', '1010000101'],
-  ['000111000', '011111110', '110111011', '111111111', '011000110', '110000011'],
+// ───────────────────────── the shield: nothing gets through ─────────────────────────
+const RX = 8.4, RY = 5.8, RZ = 5.8;            // ellipsoid radii (clears flapping wingtips)
+const SHIELD_OFF = new THREE.Vector3(0, 0.25, -0.3);
+const MAX_HITS = 16;
+const shieldCenter = (t, out = new THREE.Vector3()) => crowPos(t, out).add(SHIELD_OFF);
+const shield = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 96, 64),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false,
+    uniforms: {
+      uHits: { value: Array.from({ length: MAX_HITS }, () => new THREE.Vector4(0, 1, 0, -1)) },
+      uStr: { value: new Array(MAX_HITS).fill(0) },
+      uPhase: { value: 0 },
+    },
+    vertexShader: `varying vec3 vP, vN, vV;
+      void main(){
+        vP = position;
+        vec4 mv = modelViewMatrix * vec4(position, 1.);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `#define N ${MAX_HITS}
+      uniform vec4 uHits[N]; uniform float uStr[N]; uniform float uPhase;
+      varying vec3 vP, vN, vV;
+      float hexDist(vec2 p){ p = abs(p); return max(dot(p, normalize(vec2(1., 1.7320508))), p.x); }
+      float hexEdge(vec2 uv){
+        vec2 r = vec2(1., 1.7320508), h = r * .5;
+        vec2 a = mod(uv, r) - h, b = mod(uv - h, r) - h;
+        vec2 g = dot(a, a) < dot(b, b) ? a : b;
+        return smoothstep(.40, .49, hexDist(g));
+      }
+      void main(){
+        vec3 p = normalize(vP);
+        // poles on the wing axis; 28 cells around → seamless
+        vec2 uv = vec2(atan(p.y, p.z) / 6.2831853 * 44., asin(clamp(p.x, -1., 1.)) / 3.14159265 * 22. * 1.7320508);
+        float edge = hexEdge(uv);
+        float fres = pow(1. - abs(dot(normalize(vN), normalize(vV))), 3.);
+        float glow = 0., hot = 0.;
+        for (int i = 0; i < N; i++) {
+          vec4 h = uHits[i];
+          if (h.w < 0.) continue;
+          float ang = acos(clamp(dot(p, h.xyz), -1., 1.));
+          float s = uStr[i];
+          float core = exp(-ang * ang * 40. / s) * exp(-h.w * 5.5) * s;
+          float ring = exp(-pow((ang - h.w * 1.5) * 10., 2.)) * exp(-h.w * 4.) * s * (1. - smoothstep(.5, .9, h.w * 1.5));
+          glow += core + ring * .7;
+          hot += core;
+        }
+        float shimmer = .5 + .5 * sin(uv.x * .9 + uv.y * .7 + uPhase * 2.);
+        float a = fres * .045 + edge * fres * .03 * shimmer + glow * (.18 + edge * 1.5);
+        vec3 col = mix(vec3(.45, .82, 1.), vec3(1., .92, .75), clamp(hot, 0., 1.));
+        gl_FragColor = vec4(col * a, 1.);
+      }`,
+  })
+);
+shield.scale.set(RX, RY, RZ);
+shield.renderOrder = 5;
+scene.add(shield);
+
+// ───────────────────────── unicorns & their weapons ─────────────────────────
+function limb(a, b, r1, r2, seg = 10) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
+  const g = new THREE.CylinderGeometry(r2, r1, len, seg, 1).translate(0, len / 2, 0);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y_AXIS, B.clone().sub(A).normalize()));
+  return g.translate(A.x, A.y, A.z);
+}
+function cone(a, b, r, seg = 12) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
+  const g = new THREE.ConeGeometry(r, len, seg, 4).translate(0, len / 2, 0);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y_AXIS, B.clone().sub(A).normalize()));
+  return g.translate(A.x, A.y, A.z);
+}
+const blob = (p, r, s = [1, 1, 1], seg = 14) => new THREE.SphereGeometry(r, seg, Math.round(seg * 0.7)).scale(...s).translate(...p);
+
+// One unicorn (head toward −z), built in metres then scaled by U_SCALE.
+const coatMat = new THREE.MeshStandardMaterial({ color: lin(0.62, 0.6, 0.65), roughness: 0.6, metalness: 0 });
+const maneMat = new THREE.MeshPhysicalMaterial({ color: lin(0.62, 0.48, 0.9), roughness: 0.45, sheen: 1, sheenColor: lin(1, 0.7, 0.95), sheenRoughness: 0.4 });
+const hornMat = new THREE.MeshPhysicalMaterial({ color: lin(1, 0.78, 0.42), metalness: 0.85, roughness: 0.22, iridescence: 0.7, clearcoat: 1, emissive: lin(0.25, 0.16, 0.05), emissiveIntensity: 0.4 });
+const hoofMat = new THREE.MeshStandardMaterial({ color: lin(0.05, 0.045, 0.05), roughness: 0.5 });
+const leatherMat = new THREE.MeshStandardMaterial({ color: lin(0.14, 0.06, 0.03), roughness: 0.7 });
+const gunMat = new THREE.MeshStandardMaterial({ color: lin(0.05, 0.05, 0.055), metalness: 0.85, roughness: 0.38 });
+const ironMat = new THREE.MeshStandardMaterial({ color: lin(0.035, 0.03, 0.028), metalness: 0.7, roughness: 0.45 });
+const bronzeMat = new THREE.MeshStandardMaterial({ color: lin(0.42, 0.24, 0.09), metalness: 0.9, roughness: 0.3 });
+const oliveMat = new THREE.MeshStandardMaterial({ color: lin(0.07, 0.08, 0.035), metalness: 0.4, roughness: 0.6 });
+
+const coatGeo = mergeGeometries([
+  new THREE.CapsuleGeometry(0.52, 1.25, 8, 16).rotateX(Math.PI / 2).scale(0.95, 1.05, 1).translate(0, 1.45, 0),
+  blob([0, 1.55, -0.78], 0.5, [0.95, 1.08, 1]),
+  blob([0, 1.5, 0.78], 0.53, [1.02, 1, 1]),
+  limb([0, 1.7, -0.92], [0, 2.42, -1.58], 0.4, 0.25),
+  blob([0, 2.48, -1.62], 0.25),
+  limb([0, 2.48, -1.62], [0, 2.0, -2.25], 0.23, 0.14),
+  blob([0, 1.98, -2.26], 0.155, [1, 0.9, 1.1]),
+  cone([-0.11, 2.64, -1.52], [-0.14, 2.9, -1.46], 0.065, 6),
+  cone([0.11, 2.64, -1.52], [0.14, 2.9, -1.46], 0.065, 6),
+  ...[[-0.27, -0.8, -0.05], [0.27, -0.8, -0.05], [-0.27, 0.8, 0.1], [0.27, 0.8, 0.1]].flatMap(([sx, sz, k]) => [
+    limb([sx, 1.25, sz], [sx, 0.62, sz + k], 0.15, 0.09),
+    blob([sx, 0.62, sz + k], 0.095),
+    limb([sx, 0.62, sz + k], [sx, 0.12, sz], 0.085, 0.07),
+  ]),
+]);
+const maneGeo = mergeGeometries([
+  ...Array.from({ length: 9 }, (_, k) => {
+    const f = k / 8;
+    return blob([0, lerp(2.7, 1.98, f), lerp(-1.5, -0.7, f) + 0.12], 0.15, [0.55, 1.5, 0.9], 10);
+  }),
+  blob([0, 2.68, -1.78], 0.12, [0.8, 0.8, 1.4], 10),
+  limb([0, 1.7, 1.28], [0, 1.3, 1.62], 0.1, 0.14),
+  limb([0, 1.3, 1.62], [0, 0.62, 1.66], 0.14, 0.05),
+]);
+const hornGeo = cone([0, 2.62, -1.8], [0, 3.02, -2.42], 0.08, 14);
+const hoofGeo = mergeGeometries([[-0.27, -0.8], [0.27, -0.8], [-0.27, 0.8], [0.27, 0.8]].map(([sx, sz]) => limb([sx, 0.13, sz], [sx, 0, sz], 0.075, 0.095)));
+const eyeGeo = mergeGeometries([-1, 1].map((s) => blob([s * 0.17, 2.47, -1.84], 0.045, [1, 1, 1], 8)));
+const saddleGeo = mergeGeometries([
+  new THREE.BoxGeometry(0.9, 0.1, 1.0).translate(0, 1.98, 0.05),
+  new THREE.CylinderGeometry(0.2, 0.26, 0.24, 12).translate(0, 2.12, 0.05),
+]);
+
+// weapons point down +z (Object3D.lookAt aims +z at the target)
+const WEAPON = {
+  gun: { mount: [0, 2.3, 0.05], muzzle: 2.1, speed: 120, loft: 0, strength: 0.55 },
+  cannon: { mount: [0, 2.3, 0.05], muzzle: 1.9, speed: 55, loft: 0.07, strength: 1.0 },
+  artillery: { mount: null, muzzle: 2.7, speed: 46, loft: 0.12, strength: 1.6 },
+};
+const gunGeo = [
+  [mergeGeometries([
+    new THREE.BoxGeometry(0.22, 0.24, 0.72).translate(0, 0, 0.12),
+    limb([0, 0.03, 0.45], [0, 0.03, 1.6], 0.042, 0.038),
+    limb([0, 0.03, 0.42], [0, 0.03, 0.98], 0.075, 0.075, 12),
+    new THREE.BoxGeometry(0.2, 0.2, 0.3).translate(0.2, -0.05, 0.08),
+    limb([0, -0.05, -0.22], [0, -0.12, -0.5], 0.05, 0.06),
+  ]), gunMat],
 ];
-const invaderMats = DOMAIN.map((col) => new THREE.MeshStandardMaterial({ color: 0x15102a, emissive: col, emissiveIntensity: 0.9, roughness: 0.4, metalness: 0.2 }));
-const invaderGeos = SPRITES.map((rows) => {
-  const boxes = [];
-  rows.forEach((row, j) => [...row].forEach((c, k) => {
-    if (c === '1') boxes.push(new THREE.BoxGeometry(0.42, 0.42, 0.42).translate((k - row.length / 2) * 0.46, (rows.length / 2 - j) * 0.46, 0));
-  }));
-  return mergeGeometries(boxes);
-});
-const r1 = rng(42);
-const drifters = Array.from({ length: 14 }, (_, i) => {
-  const m = new THREE.Mesh(invaderGeos[i % 3], invaderMats[i % 4]);
-  const side = i % 2 ? 1 : -1;
-  const d = { mesh: m, x: side * (11 + r1() * 14), y: 3 + r1() * 9, z0: r1() * SPAN, spin: (r1() - 0.5) * 1.2, bob: r1() * TAU };
-  scene.add(m);
-  return d;
-});
-// crystals
-const crystalMat = new THREE.MeshPhysicalMaterial({ color: 0x1a1030, emissive: 0x5b3fb8, emissiveIntensity: 0.35, metalness: 0.6, roughness: 0.15, iridescence: 1, flatShading: true });
-const crystals = Array.from({ length: 10 }, (_, i) => {
-  const g = new THREE.OctahedronGeometry(0.8 + r1() * 1.2, 0).scale(0.6, 1.6, 0.6);
-  const m = new THREE.Group();
-  m.add(new THREE.Mesh(g, crystalMat));
-  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), edgeMat));
-  scene.add(m);
-  const side = i % 2 ? 1 : -1;
-  return { mesh: m, x: side * (15 + r1() * 16), y: 0.5 + r1() * 6, z0: r1() * SPAN, spin: 0.3 + r1() * 0.6 };
+const cannonGeo = [
+  [mergeGeometries([
+    limb([0, 0, -0.42], [0, 0, 1.4], 0.22, 0.15, 16),
+    new THREE.TorusGeometry(0.16, 0.045, 8, 18).translate(0, 0, 1.38),
+    new THREE.TorusGeometry(0.21, 0.04, 8, 18).translate(0, 0, 0.2),
+    blob([0, 0, -0.5], 0.13),
+  ]), bronzeMat],
+  [limb([-0.3, 0, 0], [0.3, 0, 0], 0.07, 0.07), ironMat],
+];
+const howitzerGeo = [
+  [mergeGeometries([
+    limb([0, 0.05, -0.6], [0, 0.05, 2.7], 0.11, 0.09, 12),
+    limb([0, -0.13, -0.4], [0, -0.13, 1.1], 0.11, 0.11, 10),
+    new THREE.CylinderGeometry(0.15, 0.15, 0.35, 12).rotateX(Math.PI / 2).translate(0, 0.05, 2.55),
+    new THREE.BoxGeometry(0.4, 0.42, 0.8).translate(0, 0, -0.2),
+  ]), oliveMat],
+  [new THREE.BoxGeometry(1.5, 0.95, 0.05).translate(0, 0.15, 0.55), oliveMat],
+];
+const carriageGeo = [
+  [mergeGeometries([
+    limb([-0.75, 0.55, 0], [0.75, 0.55, 0], 0.06, 0.06),
+    limb([0, 0.62, 0], [-0.45, 0.06, -1.9], 0.07, 0.06),
+    limb([0, 0.62, 0], [0.45, 0.06, -1.9], 0.07, 0.06),
+    new THREE.BoxGeometry(0.5, 0.45, 0.5).translate(0, 0.78, 0),
+  ]), oliveMat],
+  [mergeGeometries([-0.75, 0.75].map((x) => new THREE.CylinderGeometry(0.55, 0.55, 0.14, 20).rotateZ(Math.PI / 2).translate(x, 0.55, 0))), ironMat],
+];
+const addMeshes = (parent, list) => list.forEach(([g, m]) => { const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); });
+
+const unicorns = [];
+UNI.forEach((u, i) => {
+  // artillery sits beside the unicorn on the river side, on its own patch of ground
+  const side = u.x < 0 ? 1 : -1;
+  const carriageLocal = new THREE.Vector3(2.2 * side, 0, 0.9);
+  if (u.kind === 'artillery') {
+    const w = carriageLocal.clone().applyAxisAngle(Y_AXIS, u.yaw).multiplyScalar(U_SCALE);
+    carriageLocal.y = (height(u.x + w.x, u.zl + w.z) - u.y) / U_SCALE;
+    u.mount = new THREE.Vector3(carriageLocal.x, carriageLocal.y + 1.0, carriageLocal.z);
+  } else u.mount = new THREE.Vector3(...WEAPON[u.kind].mount);
+  u.copies = COPIES.map((j) => {
+    const g = new THREE.Group();
+    g.position.set(u.x, u.y, u.zl + P * j);
+    g.rotation.y = u.yaw;
+    g.scale.setScalar(U_SCALE);
+    addMeshes(g, [[coatGeo, coatMat], [maneGeo, maneMat], [hornGeo, hornMat], [hoofGeo, hoofMat], [saddleGeo, leatherMat]]);
+    g.add(new THREE.Mesh(eyeGeo, hoofMat));
+    const pivot = new THREE.Group();
+    pivot.position.copy(u.mount);
+    const barrel = new THREE.Group();
+    barrel.scale.setScalar(u.kind === 'artillery' ? 1 : 1.3);
+    pivot.add(barrel);
+    if (u.kind === 'artillery') {
+      const car = new THREE.Group();
+      car.position.copy(carriageLocal);
+      car.rotation.y = side * 0.4;
+      addMeshes(car, carriageGeo);
+      g.add(car);
+      addMeshes(barrel, howitzerGeo);
+    } else addMeshes(barrel, u.kind === 'gun' ? gunGeo : cannonGeo);
+    g.add(pivot);
+    terrain.add(g);
+    return { j, g, pivot, barrel, recoil: 0 };
+  });
+  u.index = i;
+  unicorns.push(u);
 });
 
-// glowing feather / spark particles
-function dotTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  const x = c.getContext('2d');
-  const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.25, 'rgba(160,255,200,.8)');
-  g.addColorStop(1, 'rgba(61,255,134,0)');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(c);
-}
-const DOT = dotTexture();
-const PN = 700;
-const pBase = Array.from({ length: PN }, () => [(r1() - 0.5) * 60, -3 + r1() * 20, r1() * SPAN, r1() * TAU]);
-const pGeo = new THREE.BufferGeometry();
-pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PN * 3), 3));
+// ───────────────────────── fire control (deterministic, loops every 8 s) ─────────────────────────
+const terrainZ = (t) => (((t * SPEED) % P) + P) % P;
+const WINDOW = { front: [6, 72], back: [-72, -6] }; // where a shooter must be to open fire
+const FIRE = [];
 {
-  const col = new Float32Array(PN * 3), tc = new THREE.Color();
-  for (let i = 0; i < PN; i++) tc.set(DOMAIN[i % 4]).toArray(col, i * 3);
-  pGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const add = (u, tf, k) => {
+    const r = rng(1000 + u * 97 + k * 13);
+    FIRE.push({ u, tf: ((tf % LOOP) + LOOP) % LOOP, jit: [(r() - 0.5) * 0.6, (r() - 0.5) * 0.5, (r() - 0.5) * 0.6], seed: 5000 + u * 131 + k });
+  };
+  unicorns.forEach((u, i) => {
+    const base = [0.3, 1.1, 2.2, 4.6, 3.0, 0.5][i];
+    if (u.kind === 'gun') for (let b = 0; b < 3; b++) for (let r = 0; r < 6; r++) add(i, base + (b * LOOP) / 3 + r * 0.085, b * 10 + r);
+    else for (let s = 0; s < 2; s++) add(i, base + s * 4 + (u.kind === 'artillery' ? 0.7 * s : 0), s);
+  });
 }
-const sparks = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 0.26, map: DOT, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, vertexColors: true }));
-sparks.frustumCulled = false;
-scene.add(sparks);
+const V = () => new THREE.Vector3();
+function mountWorld(u, z, out) { return out.copy(u.mount).applyAxisAngle(Y_AXIS, u.yaw).multiplyScalar(U_SCALE).add(tmp.set(u.x, u.y, z)); }
+function aimPoint(u, M, t, out) {
+  shieldCenter(t, out);
+  return out.y += M.distanceTo(out) * WEAPON[u.kind].loft, out;
+}
+// Everything about one shot fired at time T: muzzle, flight time, where it hits the shield, how it bounces.
+function resolve(s, T) {
+  const u = unicorns[s.u], W = WEAPON[u.kind], [a, b] = WINDOW[facing], off = terrainZ(T);
+  const j = COPIES.find((jj) => { const z = u.zl + P * jj + off; return z >= a && z <= b; });
+  if (j === undefined) return null;
+  const z = u.zl + P * j + off;
+  const M = mountWorld(u, z, V());
+  const dir = aimPoint(u, M, T, V()).sub(M).normalize();
+  const O = M.clone().addScaledVector(dir, W.muzzle * U_SCALE);
+  const dur = O.distanceTo(shieldCenter(T, V())) / W.speed;
+  const C = shieldCenter(T + dur, V());
+  const d = O.clone().sub(C).normalize().add(tmp.set(...s.jit)).normalize();
+  const k = 1 / Math.sqrt((d.x / RX) ** 2 + (d.y / RY) ** 2 + (d.z / RZ) ** 2);
+  const local = d.multiplyScalar(k);
+  const I = C.clone().add(local);
+  const n = V().set(local.x / RX ** 2, local.y / RY ** 2, local.z / RZ ** 2).normalize();
+  const v = I.clone().sub(O).normalize();
+  const R = v.clone().addScaledVector(n, -2 * v.dot(n)).normalize();
+  return { u, z, O, I, n, v, R, dir, dur, arc: (O.distanceTo(I) * W.loft) / 4, hitDir: V().set(local.x / RX, local.y / RY, local.z / RZ) };
+}
+const flightPos = (e, s, out) => out.copy(e.O).lerp(e.I, s).add(tmp.set(0, 4 * s * (1 - s) * e.arc, 0));
 
-// ───────────────────────── game sequence: bolts + explosions ─────────────────────────
-const game = new THREE.Group();
-scene.add(game);
-const formation = [];
-for (let row = 0; row < 3; row++)
-  for (let col = 0; col < 5; col++) {
-    const m = new THREE.Mesh(invaderGeos[row], invaderMats[[2, 1, 0][row]]);
-    game.add(m);
-    formation.push({ mesh: m, x: (col - 2) * 3.4, y: 3 + row * 2.6, hit: 0 });
+// ── effect pools ──
+const fx = new THREE.Group();
+scene.add(fx);
+function radialTex(stops, size = 128) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d'), g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  stops.forEach(([o, col]) => g.addColorStop(o, col));
+  x.fillStyle = g;
+  x.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const GLOW_TEX = radialTex([[0, 'rgba(255,255,255,1)'], [0.2, 'rgba(255,255,255,.65)'], [0.5, 'rgba(255,255,255,.15)'], [1, 'rgba(255,255,255,0)']]);
+const FIRE_TEX = radialTex([[0, 'rgba(255,250,235,1)'], [0.25, 'rgba(255,200,110,.9)'], [0.55, 'rgba(240,110,30,.45)'], [1, 'rgba(120,30,0,0)']]);
+const SMOKE_TEX = (() => {
+  const size = 128, c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d'), r = rng(99);
+  for (let i = 0; i < 26; i++) {
+    const a = r() * TAU, d = r() * 30, px = 64 + Math.cos(a) * d, py = 64 + Math.sin(a) * d, rad = 18 + r() * 26;
+    const g = x.createRadialGradient(px, py, 0, px, py, rad);
+    g.addColorStop(0, 'rgba(255,255,255,.22)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g;
+    x.fillRect(0, 0, size, size);
   }
-// deterministic kill order
-const order = formation.map((_, i) => i).sort((a, b) => ((a * 7) % 15) - ((b * 7) % 15));
-order.forEach((idx, k) => (formation[idx].hit = 1.0 + k * 0.33));
-const boltGeo = new THREE.CylinderGeometry(0.07, 0.07, 2.2, 6).rotateX(Math.PI / 2);
-const boltMat = new THREE.MeshBasicMaterial({ color: 0xffe7a3 });
-const bolts = formation.map(() => { const b = new THREE.Mesh(boltGeo, boltMat); game.add(b); return b; });
-const BURST_N = 26;
-const burstGeo = new THREE.BoxGeometry(0.28, 0.28, 0.28);
-const burstMat = new THREE.MeshBasicMaterial({ color: PINK });
-const bursts = formation.map((_, i) => {
-  const r = rng(100 + i);
-  const g = new THREE.Group();
-  const parts = Array.from({ length: BURST_N }, () => {
-    const m = new THREE.Mesh(burstGeo, i % 2 ? burstMat : boltMat);
-    const v = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).normalize().multiplyScalar(4 + r() * 6);
-    g.add(m);
-    return { m, v };
-  });
-  game.add(g);
-  return { g, parts };
-});
-const flash = new THREE.PointLight(AMBER, 0, 30, 2);
-game.add(flash);
-const FORM_Z = -34;
-function updateGame(on, local) {
-  game.visible = on;
-  if (!on) return;
-  let flashI = 0;
-  formation.forEach((f, i) => {
-    const march = Math.sin(local * 1.6) * 2.2;
-    const fx = f.x + march, fy = f.y + Math.sin(local * 3 + i) * 0.25, fz = FORM_Z;
-    const alive = local < f.hit;
-    f.mesh.visible = alive;
-    f.mesh.position.set(fx, fy, fz);
-    f.mesh.rotation.y = Math.sin(local * 2 + i) * 0.4;
-    // bolt: fired 0.45s before impact from the beak
-    const b = bolts[i], fire = f.hit - 0.45;
-    if (local > fire && local < f.hit) {
-      const k = (local - fire) / 0.45;
-      b.visible = true;
-      b.position.set(lerp(crow.position.x, fx, k), lerp(crow.position.y + 0.4, fy, k), lerp(-3, fz, k));
-      b.lookAt(fx, fy, fz);
-    } else b.visible = false;
-    const bt = local - f.hit;
-    const burst = bursts[i];
-    burst.g.visible = bt > 0 && bt < 1.4;
-    if (burst.g.visible) {
-      burst.g.position.set(fx, fy, fz);
-      const s = 1 - smooth(0.3, 1.4, bt);
-      burst.parts.forEach(({ m, v }) => { m.position.copy(v).multiplyScalar(bt); m.scale.setScalar(s); m.rotation.set(bt * 5, bt * 3, 0); });
-      if (bt < 0.25) { flashI = Math.max(flashI, 40 * (1 - bt / 0.25)); flash.position.set(fx, fy, fz + 2); }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+function pool(n, make) {
+  const items = Array.from({ length: n }, () => { const o = make(); o.visible = false; fx.add(o); return o; });
+  let i = 0;
+  return { begin() { i = 0; items.forEach((o) => (o.visible = false)); }, next() { const o = items[i++ % n]; o.visible = true; return o; } };
+}
+const sprite = (map, color, additive) => new THREE.Sprite(new THREE.SpriteMaterial({ map, color, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending }));
+const tracerGeo = new THREE.CylinderGeometry(0.09, 0.09, 1, 6).rotateX(Math.PI / 2);
+const P_TRACER = pool(60, () => new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: lin(6, 3.2, 1.1), transparent: true })));
+const P_BALL = pool(10, () => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), ironMat); return m; });
+const P_SHELL = pool(10, () => new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.7, 10).rotateX(Math.PI / 2), bronzeMat));
+const P_FLASH = pool(30, () => sprite(FIRE_TEX, lin(3, 2.2, 1.3), true));
+const P_GLOW = pool(40, () => sprite(GLOW_TEX, lin(3.5, 2, 0.8), true));
+const P_FIRE = pool(16, () => sprite(FIRE_TEX, lin(2.6, 1.6, 0.8), true));
+const P_SMOKE = pool(110, () => sprite(SMOKE_TEX, lin(0.42, 0.4, 0.39), false));
+const SPARK_MAX = 600;
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARK_MAX * 3), 3));
+sparkGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(SPARK_MAX * 3), 3));
+const sparks = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ size: 0.32, map: GLOW_TEX, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, vertexColors: true }));
+sparks.frustumCulled = false;
+fx.add(sparks);
+const POOLS = [P_TRACER, P_BALL, P_SHELL, P_FLASH, P_GLOW, P_FIRE, P_SMOKE];
+
+function smokePuff(pos, scale, opacity, rot) {
+  const s = P_SMOKE.next();
+  s.position.copy(pos);
+  s.scale.setScalar(scale);
+  s.material.opacity = opacity;
+  s.material.rotation = rot;
+}
+function glow(pool, pos, scale, opacity = 1) {
+  const g = pool.next();
+  g.position.copy(pos);
+  g.scale.setScalar(scale);
+  g.material.opacity = opacity;
+  return g;
+}
+
+const hits = [];
+let sparkCount = 0;
+const p1 = V(), p2 = V(), p3 = V();
+function drawShot(s, e, age) {
+  const kind = e.u.kind, W = WEAPON[kind], big = { gun: 0.6, cannon: 1.3, artillery: 1.8 }[kind];
+  const drift = SPEED * age; // anything left in the air moves with the ground
+  // the shooter's barrel kicks back
+  const zNow = e.z + drift;
+  if (age < 0.3) for (const c of e.u.copies) {
+    if (Math.abs(c.g.position.z + terrain.position.z - zNow) < 1) c.recoil = Math.max(c.recoil, (1 - age / 0.3) * (kind === 'gun' ? 0.08 : 0.3));
+  }
+  // muzzle flash + smoke
+  if (age < 0.07) glow(P_FLASH, p1.copy(e.O).addScaledVector(e.dir, big * 0.6), big * 2.2 * (1 - age * 6));
+  const sl = { gun: 0.8, cannon: 2.2, artillery: 2.8 }[kind];
+  if (age < sl) {
+    const k = age / sl;
+    for (let i = 0; i < (kind === 'gun' ? 1 : 3); i++) {
+      p1.copy(e.O).addScaledVector(e.dir, (1 - Math.exp(-age * 5)) * big * (1 + i * 0.8));
+      p1.y += age * 0.6; p1.z += drift;
+      smokePuff(p1, big * (0.8 + i * 0.3) * (0.7 + k * 3), 0.5 * (1 - k) * smooth(0, 0.04, age), s.seed + i * 2.1 + age * 0.3);
     }
-  });
-  flash.intensity = flashI;
+  }
+  if (age < e.dur) {
+    // in flight
+    const sp = age / e.dur;
+    flightPos(e, sp, p1);
+    flightPos(e, Math.min(1, sp + 0.02), p2);
+    if (kind === 'gun') {
+      const tr = P_TRACER.next();
+      tr.position.copy(p1);
+      tr.lookAt(p2);
+      tr.scale.set(1, 1, 4.5);
+      tr.material.opacity = 1;
+    } else if (kind === 'cannon') {
+      P_BALL.next().position.copy(p1);
+      glow(P_GLOW, p1, 1.1, 0.35);
+      for (let i = 1; i <= 3; i++) if (sp - i * 0.05 > 0) smokePuff(flightPos(e, sp - i * 0.05, p3).setZ(p3.z + i * 0.4), 0.5 + i * 0.25, 0.25 / i, s.seed + i);
+    } else {
+      const sh = P_SHELL.next();
+      sh.position.copy(p1);
+      sh.lookAt(p2);
+      glow(P_GLOW, p1, 1.6, 0.9);
+      for (let i = 1; i <= 5; i++) if (sp - i * 0.035 > 0) smokePuff(flightPos(e, sp - i * 0.035, p3).setZ(p3.z + i * 0.5), 0.6 + i * 0.3, 0.32 / Math.sqrt(i), s.seed + i);
+    }
+    return;
+  }
+  // ── it hit the shield. The shield wins. ──
+  const ha = age - e.dur;
+  if (ha < 1.2) hits.push({ dir: e.hitDir, age: ha, str: W.strength });
+  if (ha < 0.12) glow(P_FLASH, e.I, big * 3.2 * (1 - ha / 0.12), 1);
+  if (ha < 0.75) {
+    const r = rng(s.seed), n = { gun: 8, cannon: 14, artillery: 22 }[kind];
+    const fade = 1 - ha / 0.75;
+    for (let i = 0; i < n && sparkCount < SPARK_MAX; i++) {
+      const sp = (6 + r() * 14) * (kind === 'gun' ? 0.8 : 1.2);
+      tmp.set(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(1.3).add(e.R).normalize();
+      p1.copy(e.I).addScaledVector(tmp, sp * ha);
+      p1.y -= 4.9 * ha * ha;
+      sparkGeo.attributes.position.array.set([p1.x, p1.y, p1.z], sparkCount * 3);
+      sparkGeo.attributes.color.array.set([3 * fade, 1.9 * fade, 0.8 * fade], sparkCount * 3);
+      sparkCount++;
+    }
+  }
+  if (kind === 'gun' && ha < 0.4) {
+    // ricochet
+    const tr = P_TRACER.next();
+    tr.position.copy(e.I).addScaledVector(e.R, 70 * ha + 1.5);
+    tr.lookAt(p2.copy(tr.position).add(e.R));
+    tr.scale.set(1, 1, 4.5);
+    tr.material.opacity = 1 - ha / 0.4;
+  } else if (kind === 'cannon' && ha < 2) {
+    // the ball bounces off and tumbles away
+    p1.copy(e.I).addScaledVector(e.R, 14 * ha).add(tmp.set(0, -4.9 * ha * ha, SPEED * 0.4 * ha));
+    P_BALL.next().position.copy(p1);
+    if (ha < 0.5) glow(P_GLOW, p1, 1.1, 0.35 * (1 - ha / 0.5));
+  } else if (kind === 'artillery') {
+    // shell detonates against the shield: fireball + smoke, nothing gets through
+    if (ha < 0.5) {
+      for (let i = 0; i < 3; i++) {
+        p1.copy(e.I).addScaledVector(e.n, 0.6 + ha * (2 + i)).add(tmp.set(Math.sin(s.seed + i * 2) * ha * 2, Math.cos(s.seed + i) * ha * 1.5, 0));
+        glow(P_FIRE, p1, (1.5 + ha * 12) * (1 - i * 0.2), Math.pow(1 - ha / 0.5, 1.5));
+      }
+    }
+    if (ha < 3.2) {
+      const k = ha / 3.2;
+      for (let i = 0; i < 3; i++) {
+        p1.copy(e.I).addScaledVector(e.n, 1 + ha * 1.2 + i * 0.6).add(tmp.set((i - 1) * ha * 1.2, ha * 0.7, SPEED * ha * 0.6));
+        smokePuff(p1, 2 + ha * 3 + i * 0.6, 0.55 * (1 - k) * smooth(0.05, 0.3, ha), s.seed + i * 1.3 + ha * 0.2);
+      }
+    }
+  }
+}
+
+const aimTmp = V();
+function updateFire(t) {
+  POOLS.forEach((p) => p.begin());
+  hits.length = 0;
+  sparkCount = 0;
+  unicorns.forEach((u) => u.copies.forEach((c) => (c.recoil = 0)));
+  for (const s of FIRE) {
+    const base = s.tf + LOOP * Math.floor((t - s.tf) / LOOP);
+    for (const T of [base, base - LOOP]) {
+      const age = t - T;
+      if (age > 5) continue;
+      const e = resolve(s, T);
+      if (e) drawShot(s, e, age);
+    }
+  }
+  sparkGeo.setDrawRange(0, sparkCount);
+  sparkGeo.attributes.position.needsUpdate = true;
+  sparkGeo.attributes.color.needsUpdate = true;
+  // every unicorn copy tracks the crow
+  terrain.updateMatrixWorld(true);
+  for (const u of unicorns) for (const c of u.copies) {
+    c.pivot.getWorldPosition(p1);
+    c.pivot.lookAt(aimPoint(u, p1, t, aimTmp));
+    c.barrel.position.z = -c.recoil;
+  }
+  // newest impacts → shield shader
+  hits.sort((a, b) => a.age - b.age);
+  const U = shield.material.uniforms;
+  for (let i = 0; i < MAX_HITS; i++) {
+    const h = hits[i];
+    if (h) { U.uHits.value[i].set(h.dir.x, h.dir.y, h.dir.z, h.age); U.uStr.value[i] = h.str; } else U.uHits.value[i].w = -1;
+  }
 }
 
 // ───────────────────────── 3D title ─────────────────────────
@@ -494,69 +914,48 @@ const titleReady = new FontLoader().loadAsync('/node_modules/three/examples/font
 function updateWorld(t) {
   const phase = (TAU * t) / LOOP;
   sky.material.uniforms.uPhase.value = phase;
-  terrain.position.z = (t * SPEED) % P;
-  river.material.uniforms.uOff.value = (t * SPEED * 40) / 400;
-  moonRing1.rotation.z = phase * 0.25; moonRing2.rotation.z = -phase * 0.125;
-  pr1.rotation.z = phase * 0.25; pr2.rotation.z = -phase * 0.5; pr3.rotation.z = phase * 0.125;
-  pcore.material.opacity = 0.35 + 0.15 * Math.sin(phase * 2);
-
-  for (const d of drifters) {
-    const z = wrapZ(d.z0, t);
-    d.mesh.position.set(d.x, d.y + Math.sin(phase * 2 + d.bob) * 0.5, z);
-    d.mesh.rotation.y = d.spin * phase;
-    d.mesh.scale.setScalar(edgeFade(z) * 1.1);
-  }
-  for (const c of crystals) {
-    const z = wrapZ(c.z0, t);
-    c.mesh.position.set(c.x, c.y + Math.sin(phase + c.z0) * 0.4, z);
-    c.mesh.rotation.y = phase * c.spin;
-    c.mesh.scale.setScalar(edgeFade(z));
-  }
-  const arr = pGeo.attributes.position.array;
-  pBase.forEach(([x, y, z0, s], i) => {
-    const z = wrapZ(z0, t);
-    arr.set([x + Math.sin(phase + s) * 1.2, y + Math.sin(phase * 2 + s) * 0.6, z], i * 3);
-  });
-  pGeo.attributes.position.needsUpdate = true;
-
+  shield.material.uniforms.uPhase.value = phase;
+  terrain.position.z = terrainZ(t);
+  waterNormals.offset.y = -(t / LOOP) * 3; // whole repeats per loop → seamless
   updateTrails(t);
+  shieldCenter(t, shield.position);
   eyeLight.position.set(crow.position.x, crow.position.y + 0.6, crow.position.z - 2.4);
 }
 
 // ───────────────────────── shots ─────────────────────────
 const look = new THREE.Vector3();
 const SHOTS = {
-  // seamless 8s loop: the crow flies toward us, moon & aurora behind
+  // seamless 8s loop: the crow flies toward us, the sun and the barrage behind it
   loop(t) {
     const p = (TAU * t) / LOOP;
-    camera.position.set(-1.2 + Math.sin(p) * 1.4, 3.1 + Math.sin(p * 2) * 0.3, -11.2 + Math.cos(p) * 0.6);
-    look.set(crow.position.x * 0.4, 2.6, 6);
+    camera.position.set(-1.2 + Math.sin(p) * 1.4, 3.1 + Math.sin(p * 2) * 0.3, -14.5 + Math.cos(p) * 0.6);
+    look.set(crow.position.x * 0.4, 2.2, 6);
     camera.lookAt(look);
   },
   intro(t, d) {
     const k = ease(t / d);
-    camera.position.set(lerp(6, -3.8, k), lerp(16, 2.1, k), lerp(-46, -9, k));
+    camera.position.set(lerp(6, -3.8, k), lerp(16, 2.1, k), lerp(-46, -12, k));
     camera.lookAt(0, lerp(4, 1.5, k), 0);
   },
   chase(t, d) {
     const k = t / d;
-    camera.position.set(lerp(3.2, -2.6, k), lerp(3.6, 2.6, k), lerp(9.5, 7.2, k));
-    camera.lookAt(0, 1.6, -24);
+    camera.position.set(lerp(3.2, -2.6, k), lerp(3.6, 2.6, k), lerp(11, 8.5, k));
+    camera.lookAt(0, 1.2, -24);
   },
   eye(t, d) {
     const a = lerp(-2.25, -0.95, ease(t / d));
-    camera.position.set(Math.cos(a) * 8.8, 3.6 + t * 0.1, -0.8 + Math.sin(a) * 8.8);
+    camera.position.set(Math.cos(a) * 10.5, 3.2 + t * 0.1, -0.8 + Math.sin(a) * 10.5);
     camera.lookAt(crow.position.x * 0.8, 1.5, -1.2);
   },
-  game(t, d) {
+  siege(t, d) {
     const k = t / d;
-    camera.position.set(lerp(7.5, 4.5, k), lerp(4.2, 3.2, k), lerp(9, 6.5, k));
-    camera.lookAt(0, 4, -26);
+    camera.position.set(lerp(4.5, 2.5, k), lerp(5.8, 4.6, k), lerp(15, 12, k));
+    camera.lookAt(0, 0.2, -26);
   },
   title(t, d) {
     const k = ease(Math.min(1, t / (d * 0.8)));
-    camera.position.set(lerp(-1.5, 0, k), lerp(1.8, 5.5, k), lerp(11, 6, k));
-    camera.lookAt(0, lerp(3, 7.5, k), -70);
+    camera.position.set(lerp(-1.5, 0, k), lerp(1.8, 6, k), lerp(11, 6, k));
+    camera.lookAt(0, lerp(3, 13, k), -70);
   },
 };
 
@@ -564,7 +963,7 @@ const REEL = [
   { shot: 'intro', d: 6 },
   { shot: 'chase', d: 5 },
   { shot: 'eye', d: 4.5 },
-  { shot: 'game', d: 7.5 },
+  { shot: 'siege', d: 7.5 },
   { shot: 'title', d: 7 },
 ];
 const REEL_LEN = REEL.reduce((s, x) => s + x.d, 0);
@@ -572,16 +971,14 @@ const REEL_LEN = REEL.reduce((s, x) => s + x.d, 0);
 function renderAt(t, shotName, local = t, dur = LOOP, fade = 0) {
   facing = ['loop', 'intro', 'eye'].includes(shotName) ? 'front' : 'back';
   updateWorld(t);
-  const inGame = shotName === 'game';
-  updateGame(inGame, local);
-  title.visible = shotName === 'title';
-  for (const d of drifters) d.mesh.visible = !inGame && !title.visible;
-  for (const c of crystals) c.mesh.visible = !title.visible;
-  crow.visible = !title.visible;
-  trails.forEach((l) => (l.visible = !title.visible));
-  if (title.visible) {
+  const showTitle = shotName === 'title';
+  title.visible = showTitle;
+  crow.visible = shield.visible = fx.visible = !showTitle;
+  trails.forEach((l) => (l.visible = !showTitle));
+  if (!showTitle) updateFire(t);
+  if (showTitle) {
     const k = ease(Math.min(1, local / 2.6));
-    title.position.set(0, lerp(-14, 9, k), lerp(-95, -72, local / dur));
+    title.position.set(0, lerp(-14, 17, k), lerp(-95, -72, local / dur));
     title.rotation.y = Math.sin(local * 0.6) * 0.05;
   }
   SHOTS[shotName](local, dur);
@@ -590,19 +987,18 @@ function renderAt(t, shotName, local = t, dur = LOOP, fade = 0) {
   composer.render();
 }
 
-// Warm front key light, only used for the hero portrait.
-const heroKey = new THREE.DirectionalLight(0xfff1e0, 0);
-heroKey.position.set(-12, 10, -22);
-scene.add(heroKey);
-
 window.STAGE = {
   ready: titleReady.then(() => true),
-  // Transparent, bloom-free portrait of the crow (wings spread) for the hero slide.
+  // Transparent, bloom-free portrait of the crow (wings spread) for the hero slide,
+  // lit by the original neon studio rig so the brand portrait stays the same.
   heroStill(t = 0.1667) {
-    const hidden = [sky, terrain, moon, portal, sparks, game, title, ...trails, ...drifters.map((d) => d.mesh), ...crystals.map((k) => k.mesh)];
+    const hidden = [sky, terrain, shield, fx, title, ...trails];
     hidden.forEach((o) => (o.visible = false));
     scene.fog = null;
-    heroKey.intensity = 1.6;
+    scene.environment = neonEnv;
+    edgeMat.opacity = 0.35;
+    dayLights.forEach((l) => (l.visible = false));
+    heroLights.forEach(([l, k]) => (l.intensity = k));
     poseCrow(t);
     crow.position.set(0, 0, 0);
     crow.rotation.set(-0.22, 0.42, 0.04);
@@ -613,7 +1009,10 @@ window.STAGE = {
     renderer.render(scene, camera);
     hidden.forEach((o) => (o.visible = true));
     scene.fog = FOG;
-    heroKey.intensity = 0;
+    scene.environment = skyEnv;
+    edgeMat.opacity = 0.1;
+    dayLights.forEach((l) => (l.visible = true));
+    heroLights.forEach(([l]) => (l.intensity = 0));
   },
   LOOP,
   REEL_LEN,

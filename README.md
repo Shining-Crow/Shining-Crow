@@ -68,7 +68,7 @@ I bring a game developer's obsession with <em>feel and performance</em> to every
 
 <td width="44%" align="center">
 
-<img src="assets/video/crow-realm.webp" width="100%" alt="Real-time 3D: an iridescent crow flying through a neon canyon"/>
+<img src="assets/video/crow-realm.webp" width="100%" alt="Real-time 3D: a shielded iridescent crow flying down a forest valley, untouched by the cannon and artillery fire of the unicorns below"/>
 <br/><sub>Real-time 3D · Three.js · rendered from code</sub>
 
 </td>

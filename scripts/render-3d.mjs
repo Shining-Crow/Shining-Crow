@@ -117,6 +117,8 @@ if (ONLY === 'hero') {
   await mkdir(dir, { recursive: true });
   const sq = await open(960, 960);
   for (const t of [0, 2.7, 5.3]) { await sq.evaluate((t) => window.STAGE.loop(t), t); await sq.screenshot({ path: join(dir, `3d-loop-${t}.png`) }); }
+  const wl = await open(896, 504);
+  for (const t of [0, 1.3, 2.7, 4.1, 5.3, 6.6]) { await wl.evaluate((t) => window.STAGE.loop(t), t); await wl.screenshot({ path: join(dir, `3d-wide-${t}.png`) }); }
   const wide = await open(1920, 1080);
   for (const t of [3, 8, 13, 19, 21.5, 27]) { await wide.evaluate((t) => window.STAGE.reel(t), t); await wide.screenshot({ path: join(dir, `3d-reel-${t}.png`) }); }
   console.log('  ✓ previews in .preview/');

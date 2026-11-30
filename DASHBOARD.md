@@ -43,7 +43,7 @@ The hero and CTA slides link to your first contact in `cta.contacts` (your email
 
 ## 3D (`scripts/3d/`)
 
-`scripts/3d/scene.js` is a Three.js scene. It has a low-poly crow with physically based iridescent feathers (lit by a neon "studio" environment so the black plumage reflects every specialty colour) flying through a synthwave canyon under an aurora, past a striped sun, voxel invaders in the four colours, and a combat sequence ending on a chrome 3D title. Everything is a pure function of time. `scripts/render-3d.mjs` renders it frame by frame in headless Chrome and encodes with ffmpeg, so the 8-second loops are seamless. A transparent portrait of the crow is also rendered and embedded into the hero and CTA slides.
+`scripts/3d/scene.js` is a Three.js scene. A low-poly crow with physically based iridescent feathers flies down a forested river valley at golden hour, under a realistic sun with atmospheric scattering, drifting clouds and hazy far ridges, with sunlight, shadows, and a river that reflects the sky. Unicorns on the banks fire at it with machine guns, saddle cannons and towed artillery. Every round breaks on the crow's hex-energy shield: tracers ricochet, cannonballs bounce off, shells burst harmlessly, and the crow is never hit. The showreel ends on a chrome 3D title. Everything is a pure function of time, including the firing schedule. `scripts/render-3d.mjs` renders it frame by frame in headless Chrome and encodes with ffmpeg, so the 8-second loops are seamless. A transparent portrait of the crow is also rendered, lit by the original neon studio rig, and embedded into the hero and CTA slides.
 
 To get an **inline video player** on GitHub:
 
@@ -55,4 +55,4 @@ To get an **inline video player** on GitHub:
 
 - **All copy**: `profile.config.json`. That covers hero headline, availability, services, process, principles, projects and contacts. Contacts with an empty `value` are hidden. The process and principles are sensible defaults; rewrite them in your own words.
 - **Palette and shared components**: `scripts/lib/ui.mjs`.
-- **3D scene, camera shots and colours**: `scripts/3d/scene.js` (`SHOTS` and `REEL`).
+- **3D scene, camera shots and colours**: `scripts/3d/scene.js` (`SHOTS` and `REEL`). The unicorn battery is `UNI`, their firing schedule is `FIRE` and the weapons are `WEAPON`.
