@@ -24,7 +24,7 @@ const ONLY = arg('only');
 const PREVIEW = process.argv.includes('--preview');
 
 // ── static server (ES modules can't load from file://) ──
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
 const server = createServer(async (req, res) => {
   const p = normalize(join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname)));
   if (!p.startsWith(ROOT)) return res.writeHead(403).end();
@@ -57,13 +57,15 @@ const browser = await puppeteer.launch({
   args: ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=default', '--enable-webgl', '--hide-scrollbars'],
 });
 
-async function open(w, h) {
+// Renders at ss× resolution and screenshots at 1× → the browser downsamples (supersampling),
+// which keeps foliage and feather edges clean.
+async function open(w, h, ss = 1) {
   const page = await browser.newPage();
   page.on('pageerror', (e) => console.error('  page error:', e.message));
   page.on('console', (m) => m.type() === 'error' && console.error('  console:', m.text()));
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
-  await page.goto(`${BASE}?w=${w}&h=${h}`, { waitUntil: 'load' });
-  await page.waitForFunction(() => window.STAGE, { timeout: 60000 });
+  await page.goto(`${BASE}?w=${w}&h=${h}&ss=${ss}`, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.STAGE, { timeout: 180000 });
   await page.evaluate(() => window.STAGE.ready);
   return page;
 }
@@ -73,8 +75,8 @@ async function capture(page, fn, t) {
   return page.screenshot({ type: 'png', optimizeForSpeed: true });
 }
 
-async function renderSeq({ w, h, fps, dur, fn, out, encode }) {
-  const page = await open(w, h);
+async function renderSeq({ w, h, ss = 1, fps, dur, fn, out, encode }) {
+  const page = await open(w, h, ss);
   const frames = Math.round(dur * fps);
   const { proc, done } = ffmpeg(['-f', 'image2pipe', '-framerate', String(fps), '-i', '-', ...encode, out]);
   const t0 = Date.now();
@@ -90,6 +92,12 @@ async function renderSeq({ w, h, fps, dur, fn, out, encode }) {
   await done;
   await page.close();
   console.log(`\n  ✓ ${out.replace(ROOT, '.')}  ${((await stat(out)).size / 1048576).toFixed(2)} MB`);
+}
+
+// third-party assets (CC0 scans, HDRI, rigged soldier) live in .assets/ — fetch on first run
+if (!existsSync(join(ROOT, '.assets', 'three', 'Soldier.glb'))) {
+  console.log('» fetching assets');
+  await new Promise((ok, bad) => spawn(process.execPath, [join(ROOT, 'scripts', 'fetch-assets.mjs')], { stdio: 'inherit' }).on('close', (c) => (c ? bad(new Error('asset fetch failed')) : ok())));
 }
 
 const outDir = join(ROOT, 'assets', 'video');
@@ -120,23 +128,22 @@ if (ONLY === 'hero') {
   const wl = await open(896, 504);
   for (const t of [0, 1.3, 2.7, 4.1, 5.3, 6.6]) { await wl.evaluate((t) => window.STAGE.loop(t), t); await wl.screenshot({ path: join(dir, `3d-wide-${t}.png`) }); }
   const wide = await open(1920, 1080);
-  for (const t of [3, 8, 13, 19, 21.5, 27]) { await wide.evaluate((t) => window.STAGE.reel(t), t); await wide.screenshot({ path: join(dir, `3d-reel-${t}.png`) }); }
+  for (const t of [3, 9, 14.5, 20, 25.5, 31.5]) { await wide.evaluate((t) => window.STAGE.reel(t), t); await wide.screenshot({ path: join(dir, `3d-reel-${t}.png`) }); }
   console.log('  ✓ previews in .preview/');
 } else {
   if (!ONLY) await renderHero();
   if (!ONLY || ONLY === 'loop') {
-    console.log('» seamless loop → animated WebP (640×640)');
-    const LOOP = 8;
+    console.log('» seamless loop → animated WebP (720×720, 2× supersampled)');
     await renderSeq({
-      w: 640, h: 640, fps: 15, dur: LOOP, fn: 'loop', out: join(outDir, 'crow-realm.webp'),
-      encode: ['-c:v', 'libwebp_anim', '-loop', '0', '-quality', '80', '-compression_level', '6', '-preset', 'picture'],
+      w: 720, h: 720, ss: 2, fps: 15, dur: 8, fn: 'loop', out: join(outDir, 'crow-realm.webp'),
+      encode: ['-c:v', 'libwebp_anim', '-loop', '0', '-quality', '78', '-compression_level', '6', '-preset', 'photo'],
     });
   }
   if (!ONLY || ONLY === 'wide') {
-    console.log('» seamless loop → wide animated WebP (896×504)');
+    console.log('» seamless loop → wide animated WebP (1120×630, 2× supersampled)');
     await renderSeq({
-      w: 896, h: 504, fps: 15, dur: 8, fn: 'loop', out: join(outDir, 'crow-realm-wide.webp'),
-      encode: ['-c:v', 'libwebp_anim', '-loop', '0', '-quality', '80', '-compression_level', '6', '-preset', 'picture'],
+      w: 1120, h: 630, ss: 2, fps: 15, dur: 8, fn: 'loop', out: join(outDir, 'crow-realm-wide.webp'),
+      encode: ['-c:v', 'libwebp_anim', '-loop', '0', '-quality', '75', '-compression_level', '6', '-preset', 'photo'],
     });
   }
   if (!ONLY || ONLY === 'reel') {
@@ -146,16 +153,17 @@ if (ONLY === 'hero') {
     await page.close();
     const mp4 = join(outDir, 'showreel.mp4');
     await renderSeq({
-      w: 1920, h: 1080, fps: 30, dur: len, fn: 'reel', out: mp4,
-      encode: ['-c:v', 'libx264', '-preset', 'slow', '-crf', '22', '-tune', 'film', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
+      w: 1920, h: 1080, ss: 1.5, fps: 30, dur: len, fn: 'reel', out: mp4,
+      // capped bitrate: foliage + grain at CRF would exceed GitHub's 100 MB file limit (~28 MB here)
+      encode: ['-c:v', 'libx264', '-preset', 'slow', '-b:v', '6500k', '-maxrate', '9000k', '-bufsize', '13000k', '-tune', 'film', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
     });
     // poster with a play button
     const poster = join(outDir, 'showreel.jpg');
     const pp = await open(1920, 1080);
-    await pp.evaluate(() => window.STAGE.reel(25.5));
+    await pp.evaluate(() => window.STAGE.reel(24.6));
     await pp.evaluate(() => {
       const d = document.createElement('div');
-      d.innerHTML = `<div style="position:fixed;left:50%;top:58%;width:150px;height:150px;margin:-75px;border-radius:50%;background:rgba(2,10,6,.55);border:3px solid #3dff86;box-shadow:0 0 50px rgba(61,255,134,.7),inset 0 0 26px rgba(61,255,134,.35)"><div style="position:absolute;left:56px;top:42px;border-left:52px solid #3dff86;border-top:33px solid transparent;border-bottom:33px solid transparent"></div></div>`;
+      d.innerHTML = `<div style="position:fixed;left:50%;top:50%;width:150px;height:150px;margin:-75px;border-radius:50%;background:rgba(10,10,12,.38);border:2px solid rgba(255,255,255,.9);backdrop-filter:blur(6px);box-shadow:0 10px 40px rgba(0,0,0,.35)"><div style="position:absolute;left:58px;top:44px;border-left:46px solid #fff;border-top:31px solid transparent;border-bottom:31px solid transparent"></div></div>`;
       document.body.appendChild(d);
     });
     await pp.screenshot({ path: poster, type: 'jpeg', quality: 88 });

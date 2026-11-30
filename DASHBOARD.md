@@ -6,7 +6,8 @@
 | --- | --- |
 | `npm run build` | Fetches live GitHub data and regenerates every slide and `README.md` |
 | `npm run build:offline` | Same, but reuses `data/github.json` (no network) |
-| `npm install && npm run video` | Renders the 3D assets: hero crow portrait, `crow-realm.webp` (square loop), `crow-realm-wide.webp` (wide loop), `showreel.mp4` (1080p) and `showreel.jpg`. Run `npm run build` afterwards so the new crow lands in the slides |
+| `npm install && npm run video` | Downloads the 3D assets on first run (see below), then renders the hero crow portrait, `crow-realm.webp` (square loop), `crow-realm-wide.webp` (wide loop), `showreel.mp4` (1080p) and `showreel.jpg`, all supersampled. Run `npm run build` afterwards so the new crow lands in the slides |
+| `npm run assets` | Just downloads the 3D assets into `.assets/` (git-ignored, ~115 MB) |
 | `npm run preview` | Writes 3D preview stills to `.preview/` |
 
 ## Design: "Iridescent"
@@ -43,7 +44,26 @@ The hero and CTA slides link to your first contact in `cta.contacts` (your email
 
 ## 3D (`scripts/3d/`)
 
-`scripts/3d/scene.js` is a Three.js scene. A low-poly crow with physically based iridescent feathers flies down a forested river valley at golden hour, under a realistic sun with atmospheric scattering, drifting clouds and hazy far ridges, with sunlight, shadows, and a river that reflects the sky. A special-forces squad of wolves, German-shepherd dogs, foxes, bears and unicorns (multicam uniforms, plate carriers, helmets with NVG mounts) holds the banks, and every member has an action: riflemen side-step while firing bursts, marksmen kneel, machine gunners shake through long bursts, RPG gunners fire and lower the launcher to reload, scouts sprint up and down the bank and stop to shoot, and bear gunners lift and load shells into towed howitzers. Every round breaks on the crow's hex-energy shield: tracers ricochet, rockets and shells burst harmlessly, and the crow is never hit. Twice a loop the crow strikes back: its eyes flare, it charges at the beak and fires three energy bolts at a soldier on the bank, and the blast knocks them flat before they get back up and rejoin the fight. The showreel ends on a chrome 3D title. Everything is a pure function of time, including the firing schedule. `scripts/render-3d.mjs` renders it frame by frame in headless Chrome and encodes with ffmpeg, so the 8-second loops are seamless. A transparent portrait of the crow is also rendered, lit by the original neon studio rig, and embedded into the hero and CTA slides.
+A deterministic Three.js film, rendered frame by frame in headless Chrome and encoded with ffmpeg. A crow flies down a forested river valley at golden hour. A special-forces unit on the banks fires rifles and muzzle-loading cannons at it. Every round breaks on its hex-energy shield, and twice a loop it strikes forward with energy bolts that knock a soldier flat. Everything, including the firing schedule, is a pure function of time, so the 8-second loops are seamless and any frame can be rendered on its own.
+
+| Module | What it does |
+| --- | --- |
+| `core.js` | Loop timing, maths helpers and asset loading |
+| `world.js` | Photographed HDRI sky and image-based light, sun with 4K soft shadows, meandering valley terrain splat-blended from four scanned PBR ground materials, planar-reflection river with flowing ripples and sun glint, far ridges, haze |
+| `forest.js` | ~2,000 generated conifers (scanned bark, needle-card crowns with bent normals and alpha shadows), wind-swept meadow grass, scanned rocks, ferns, stumps and fallen trunks |
+| `crow.js` | An anatomical crow: shoulder→elbow→wrist wing chains with 10 primaries, 11 secondaries, tertials and three covert rows, a 12-feather tail, shingled contour feathers, and a 1 Hz wingbeat that folds the wrist and opens the primaries on the upstroke |
+| `squad.js` | Rigged, animated operators re-skinned in coyote/multicam, holding a scanned rifle with two-bone IK on both arms; kneeling marksmen (leg IK), sprinting scouts, and scanned cannons that traverse, elevate and recoil |
+| `combat.js` | Fire schedule, ballistic projectiles, black-powder smoke, ricochets, the shield, the crow's strikes and knock-downs |
+| `scene.js` | Renderer, post (bloom, split-tone grade, vignette, grain), camera shots, showreel edit, title card |
+
+### Third-party assets (downloaded by `scripts/fetch-assets.mjs`)
+
+| Asset | Source | Licence |
+| --- | --- | --- |
+| Sky HDRI `kloppenheim_06_puresky`, ground textures, pine bark, cannon, rifle, rocks, ferns, stumps, fallen trunk | [Poly Haven](https://polyhaven.com) | CC0 (public domain) |
+| Rigged soldier (`Soldier.glb`) and water normal map | [three.js examples](https://github.com/mrdoob/three.js/tree/r170/examples) (character originally from Mixamo) | MIT |
+
+A transparent portrait of the crow is also rendered with a studio rim light and embedded into the hero and CTA slides.
 
 To get an **inline video player** on GitHub:
 
@@ -55,4 +75,4 @@ To get an **inline video player** on GitHub:
 
 - **All copy**: `profile.config.json`. That covers hero headline, availability, services, process, principles, projects and contacts. Contacts with an empty `value` are hidden. The process and principles are sensible defaults; rewrite them in your own words.
 - **Palette and shared components**: `scripts/lib/ui.mjs`.
-- **3D scene, camera shots and colours**: `scripts/3d/scene.js` (`SHOTS` and `REEL`). The squad roster is `SQUAD`, each role's firing rhythm is `ROLE_FIRE`, poses are `poseSoldier` / `poseLoader`, weapons are `WEAPON`, and the crow's counter-attacks are `STRIKE_TIMES` / `drawStrikes`.
+- **3D**: camera shots and the showreel edit are `SHOTS` / `REEL` in `scripts/3d/scene.js`; the unit's positions are `ROSTER` in `squad.js`; firing rhythm, weapons and the crow's strikes are `ROLE_FIRE`, `WEAPON` and `STRIKE_TIMES` in `combat.js`; the sky is chosen in `world.js` and fetched by `scripts/fetch-assets.mjs`.

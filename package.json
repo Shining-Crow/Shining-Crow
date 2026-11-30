@@ -7,7 +7,8 @@
     "build": "node scripts/build.mjs",
     "build:offline": "node scripts/build.mjs --offline",
     "video": "node scripts/render-3d.mjs",
-    "preview": "node scripts/render-3d.mjs --preview"
+    "preview": "node scripts/render-3d.mjs --preview",
+    "assets": "node scripts/fetch-assets.mjs"
   },
   "engines": {
     "node": ">=20"
