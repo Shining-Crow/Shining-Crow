@@ -52,7 +52,7 @@ export function heroSlide(cfg, data, crowImg) {
     return `<text x="840" y="${730 + i * 24}" font-family="${MONO}" font-size="13.5" fill="${T.text}" xml:space="preserve">${colored}</text>`;
   }).join('');
 
-  const crow = crowImg ? `<image href="${crowImg}" x="660" y="40" width="960" height="960" preserveAspectRatio="xMidYMid meet"/>` : '';
+  const crow = crowImg ? `<image href="${crowImg}" x="680" y="-60" width="940" height="940" preserveAspectRatio="xMidYMid meet"/>` : '';
 
   const body = `
   <rect width="${W}" height="${H}" fill="url(#bg)"/>

@@ -208,7 +208,7 @@ export function buildCrow() {
     const wrist = new THREE.Group(); wrist.position.set(s * 0.112, 0, -0.004); wrist.rotation.order = 'YXZ';
     shoulder.add(elbow); elbow.add(wrist); rig.add(shoulder);
     // arm "flesh" — a soft leading edge (patagium)
-    const arm = (len, r0, r1) => new THREE.Mesh(new THREE.CapsuleGeometry((r0 + r1) / 2, len, 6, 12).rotateZ(Math.PI / 2).scale(1, 0.55, 1).translate(s * len / 2, 0, 0), MAT.body);
+    const arm = (len, r0, r1) => new THREE.Mesh(new THREE.CapsuleGeometry((r0 + r1) / 2 * 0.7, len, 6, 12).rotateZ(Math.PI / 2).scale(1, 0.3, 1.3).translate(s * len / 2, 0.002, -0.002), MAT.covert);
     shoulder.add(arm(0.09, 0.02, 0.016)); elbow.add(arm(0.11, 0.014, 0.011)); wrist.add(arm(0.06, 0.01, 0.007));
     // feathers: angle is measured from straight back (+z) toward the wing tip
     const dir = (deg) => s * (deg * Math.PI / 180);

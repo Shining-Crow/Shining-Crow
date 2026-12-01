@@ -107,7 +107,7 @@ await mkdir(outDir, { recursive: true });
 async function renderHero() {
   const dir = join(ROOT, 'assets', '3d');
   await mkdir(dir, { recursive: true });
-  const page = await open(1000, 1000);
+  const page = await open(1000, 1000, 2); // 2× supersampled for clean feather edges
   await page.evaluate(() => window.STAGE.heroStill());
   const png = join(dir, 'crow-hero.png');
   await page.screenshot({ path: png, omitBackground: true });

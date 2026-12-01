@@ -205,27 +205,64 @@ window.STAGE = {
     title.style.opacity = '0';
     composer.render();
   },
-  /** Transparent portrait of the crow, wings spread (hero slide). */
-  heroStill(t = 0.04) {
+  /**
+   * Transparent studio portrait of the crow for the hero and CTA slides: a three-quarter view
+   * from slightly above in a banked glide (wings in a shallow V, primaries fingered), lit with
+   * a warm key, a cool rim that traces the silhouette, and a soft under-fill.
+   */
+  heroStill(o = {}) {
+    const P = { t: 0.455, yaw: 2.55, pitch: -0.42, roll: -0.18, cam: [0, 7.4, 8.2], look: [0.02, 0.12, 0], fov: 32, key: 3.0, top: 4.5, front: 0.5, rim: 5, fill: 0.6, env: 0.9, lift: 1.3, glow: 0.5, ...o };
     const bg = scene.background, fog = scene.fog;
     scene.background = null; scene.fog = null;
-    const hidden = scene.children.filter((o) => o !== crow.group && !o.isLight);
-    hidden.forEach((o) => (o.visible = false));
-    crow.pose(t, 0);
+    const hidden = scene.children.filter((x) => x !== crow.group && x.visible && !(x.isDirectionalLight || x.isHemisphereLight));
+    hidden.forEach((x) => (x.visible = false));
+    const sceneLights = scene.children.filter((x) => x.isLight && x.visible);
+    sceneLights.forEach((l) => (l.visible = false));
+    crow.pose(P.t, 0);
     crow.group.position.set(0, 0, 0);
-    crow.group.rotation.set(-0.22, 0.42, 0.04);
+    crow.group.rotation.set(P.pitch, P.yaw, P.roll, 'YXZ');
     crow.group.updateMatrixWorld(true);
-    camera.fov = 30; camera.updateProjectionMatrix();
-    camera.position.set(-1.1, 1.5, -7.2);
-    camera.lookAt(0.1, 0.05, 0);
-    // studio rim + key so the black plumage reads against the dark slide
-    const rigLights = [[0x9fb8ff, 3.2, [3, 4, 6]], [0xffd9b0, 1.4, [-5, 3, -6]], [0xc8b8ff, 2.2, [-4, -1, 5]]].map(([c, i, pos]) => { const l = new THREE.DirectionalLight(c, i); l.position.set(...pos); scene.add(l); return l; });
-    const env = scene.environmentIntensity; scene.environmentIntensity = 1.4;
+    camera.fov = P.fov; camera.updateProjectionMatrix();
+    camera.position.set(...P.cam);
+    camera.lookAt(...P.look);
+    // a matte beak: the glossy one mirrors the studio lights as a silver cone
+    const beak = crow.materials.beak, bk = { cc: beak.clearcoat, r: beak.roughness, c: beak.color.clone(), si: beak.specularIntensity };
+    beak.clearcoat = 0.1; beak.roughness = 0.5; beak.specularIntensity = 0.35; beak.color.setRGB(0.012, 0.012, 0.014);
+    // studio plumage: lift the blue-black base a touch so feather structure reads on a dark slide
+    const plum = ['primary', 'flight', 'covert', 'body'].map((k) => crow.materials[k]);
+    const saved = plum.map((m) => ({ c: m.color.clone(), sh: m.sheen, si: m.specularIntensity, r: m.roughness }));
+    plum.forEach((m) => { m.color.multiplyScalar(P.lift); m.sheen = 0.55; m.specularIntensity = 0.25; });
+    const rig = [
+      [0xffe2c4, P.key, [-6, 8, 9]],     // warm key, upper front-left
+      [0xb9c6ff, P.top, [-1, 12, 1]],    // cool overhead: the upper wing surfaces catch it
+      [0xd8d4ff, P.front, [2, 1, 10]],   // soft frontal fill: opens up the camera-facing wing
+      [0xa9c4ff, P.rim, [5, 3, -9]],     // cool rim from behind: traces wings and head
+      [0xc4a8ff, P.rim * 0.55, [-7, 2, -6]],
+      [0x7f6aa8, P.fill, [0, -8, 4]],    // soft violet under-fill (picks up the slide's glow)
+    ].map(([c, i, pos]) => { const l = new THREE.DirectionalLight(c, i); l.position.set(...pos); scene.add(l); return l; });
+    const env = scene.environmentIntensity; scene.environmentIntensity = P.env;
     renderer.setClearColor(0x000000, 0);
     renderer.render(scene, camera);
-    rigLights.forEach((l) => scene.remove(l));
+    // soft violet→cyan aura behind the silhouette, so the black bird separates from a dark slide
+    document.getElementById('hero-aura')?.remove();
+    const src = renderer.domElement, cv = document.createElement('canvas');
+    cv.id = 'hero-aura'; cv.width = src.width; cv.height = src.height;
+    cv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%';
+    const x = cv.getContext('2d'), bl = Math.round(src.width * 0.035);
+    x.filter = `blur(${bl}px)`; x.drawImage(src, 0, 0); x.filter = 'none';
+    x.globalCompositeOperation = 'source-in';
+    const g = x.createLinearGradient(0, 0, cv.width, cv.height);
+    g.addColorStop(0, `rgba(167,139,250,${P.glow})`); g.addColorStop(0.55, `rgba(244,114,182,${P.glow * 0.8})`); g.addColorStop(1, `rgba(34,211,238,${P.glow})`);
+    x.fillStyle = g; x.fillRect(0, 0, cv.width, cv.height);
+    x.globalCompositeOperation = 'source-over';
+    x.drawImage(src, 0, 0);
+    document.body.appendChild(cv);
+    rig.forEach((l) => scene.remove(l));
+    sceneLights.forEach((l) => (l.visible = true));
     scene.environmentIntensity = env;
+    beak.clearcoat = bk.cc; beak.roughness = bk.r; beak.color.copy(bk.c); beak.specularIntensity = bk.si;
+    plum.forEach((m, i) => { m.color.copy(saved[i].c); m.sheen = saved[i].sh; m.specularIntensity = saved[i].si; m.roughness = saved[i].r; });
     scene.background = bg; scene.fog = fog;
-    hidden.forEach((o) => (o.visible = true));
+    hidden.forEach((x) => (x.visible = true));
   },
 };
