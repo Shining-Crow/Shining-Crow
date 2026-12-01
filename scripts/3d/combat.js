@@ -2,8 +2,8 @@
 // crow's forward strikes. Every event is resolved analytically from its firing time T, so
 // any frame can be rendered independently and the loop stays seamless.
 import * as THREE from 'three';
-import { LOOP, P, SPEED, TAU, rng, smooth, lin, wrap, V3, canvasTex, scrollZ, scrollWraps, AXIS_X } from './core.js';
-import { crowPos, CROW_SCALE, BEAK_TIP, EYES } from './crow.js';
+import { LOOP, P, SPEED, TAU, rng, smooth, lin, wrap, V3, canvasTex, scrollZ, scrollWraps } from './core.js';
+import { crowPos, beakAt, BEAK_TIP, EYES } from './crow.js';
 import { memberLocal, shoulderHeight, COPIES } from './squad.js';
 import { height, riverX } from './world.js';
 
@@ -12,19 +12,15 @@ export const SHIELD = { RX: 4.6, RY: 3.1, RZ: 3.4, OFF: V3(0, 0.2, -0.15) };
 export const shieldCenter = (t, out = V3()) => crowPos(t, out).add(SHIELD.OFF);
 const MAX_HITS = 16;
 
-// ── strikes: twice a loop the crow fires three bolts forward at a soldier ──
-export const STRIKE_TIMES = [1.7, 5.6];
-const STRIKE_SIDE = [1, -1];
-const BOLTS = 3, BOLT_GAP = 0.08, BOLT_SPEED = 70, KNOCK_LEN = 2.6;
-/** 0→1 around each strike: head dips, wings lift, eyes flare. */
-export function crowAttack(t) {
-  let a = 0;
-  for (const s of STRIKE_TIMES) {
-    const dt = wrap(t - s + LOOP / 2, LOOP) - LOOP / 2;
-    a = Math.max(a, smooth(-0.45, 0, dt) * (1 - smooth(0.3, 0.8, dt)));
-  }
-  return a;
-}
+// ── strikes: twice a loop the crow aims at three soldiers in turn and fires one bolt at each.
+// Every shot is solved ahead of time (beak → the target's chest at the moment of impact),
+// so every bolt hits.
+const VOLLEYS = [1.2, 5.2];
+const SHOTS_PER = 3, SHOT_GAP = 0.75;            // one aimed shot every 0.75 s
+const SHOT_SIDES = [[1, -1, 1], [-1, 1, -1]];    // preferred bank for each shot
+const AIM_IN = 0.5, AIM_OUT = 0.35;              // turn-to-target before / settle after firing
+const BOLT_SPEED = 75, KNOCK_LEN = 2.6;
+const TARGET_Z = [-44, -14];                     // targets must be clearly ahead of the camera
 
 const WEAPON = {
   rifle: { speed: 230, loft: 0, strength: 0.45, flash: 0.45, smoke: 0.35, type: 'tracer' },
@@ -37,7 +33,6 @@ const ROLE_FIRE = {
   cannon: (b) => [b, b + 4],
 };
 const WINDOW = { back: [-95, -7], front: [7, 95] };      // shooters fire only from in front of the camera
-const STRIKE_WIN = { back: [-50, -22], front: [22, 50] };
 
 export function buildCombat(scene, { squad, crow }) {
   const members = squad.members;
@@ -107,46 +102,64 @@ export function buildCombat(scene, { squad, crow }) {
   }
   const flightPos = (e, s, out) => out.copy(e.O).lerp(e.I, s).add(V3(0, 4 * s * (1 - s) * e.arc, 0));
 
-  // ── strikes ──
-  const strikeMemo = new Map();
-  function strikeTarget(k, T) {
-    const off = scrollZ(T), [a, b] = STRIKE_WIN[facing], mid = (a + b) / 2, st = {};
-    let best = null, bd = Infinity;
-    for (const m of members) {
-      if (m.role === 'cannon' || m.side !== STRIKE_SIDE[k]) continue;
-      memberLocal(m, T, st);
-      for (const j of COPIES) {
-        const z = st.z + P * j + off;
-        if (z >= a && z <= b && Math.abs(z - mid) < bd) { bd = Math.abs(z - mid); best = { m, j }; }
+  // ── strikes (precomputed once: the scene is periodic, so every loop repeats them exactly) ──
+  const yawOfV = (d) => Math.atan2(-d.x, -d.z);
+  const chestH = (m) => shoulderHeight(m) - 0.25;
+  /** World chest point of member m, copy j (as placed at time T0), at time tt. */
+  function chestAt(m, j, T0, tt, st = {}) {
+    memberLocal(m, tt, st);
+    return V3(st.x, st.y + chestH(m), st.z + P * j + scrollZ(T0) + SPEED * (tt - T0));
+  }
+  function aimFor(T, I) {
+    const d = I.clone().sub(crowPos(T, V3())).normalize();
+    return { atk: 1, yaw: Math.max(-0.7, Math.min(0.7, yawOfV(d))) * 0.85, pitch: Math.max(-0.55, Math.min(0.15, Math.asin(d.y))) - 0.06 };
+  }
+  const SHOTS = [];
+  {
+    const used = new Set();
+    VOLLEYS.forEach((T0, v) => {
+      for (let k = 0; k < SHOTS_PER; k++) {
+        const T = T0 + k * SHOT_GAP, side = SHOT_SIDES[v][k], st = {};
+        let best = null, bs = Infinity;
+        for (const m of members) {
+          if (m.role === 'cannon' || used.has(m.i)) continue;
+          for (const j of COPIES) {
+            const c0 = chestAt(m, j, T, T, st), c1 = chestAt(m, j, T, T + 0.6, st);
+            if (c0.z < TARGET_Z[0] || c1.z > TARGET_Z[1]) continue;
+            const score = Math.abs(c1.z + 26) + (m.side === side ? 0 : 20) + (m.role === 'runner' ? 4 : 0);
+            if (score < bs) { bs = score; best = { m, j }; }
+          }
+        }
+        if (!best) continue;
+        used.add(best.m.i);
+        // solve: aim depends on the impact point, which depends on the flight time
+        let I = chestAt(best.m, best.j, T, T + 0.4), O, dur = 0.4, aim;
+        for (let it = 0; it < 6; it++) {
+          aim = aimFor(T, I);
+          O = beakAt(T, aim, V3());
+          dur = O.distanceTo(I) / BOLT_SPEED;
+          I = chestAt(best.m, best.j, T, T + dur, st);
+        }
+        SHOTS.push({ i: SHOTS.length, T, m: best.m, j: best.j, O, I, dur, Ti: T + dur, aim, gy: st.y, dir: I.clone().sub(O).normalize() });
       }
-    }
-    return best;
+    });
   }
-  function beakWorld(T, out) {
-    const pitch = -0.03 * Math.cos((TAU * 8 * T) / LOOP) - 0.22 * crowAttack(T);
-    return crowPos(T, out).add(BEAK_TIP.clone().multiplyScalar(CROW_SCALE).applyAxisAngle(AXIS_X, pitch));
-  }
-  function resolveBolt(k, T) {
-    const key = `${facing}|${k}|${T.toFixed(4)}`;
-    if (strikeMemo.has(key)) return strikeMemo.get(key);
-    let e = null;
-    const tg = strikeTarget(k, T);
-    if (tg) {
-      const O = beakWorld(T, V3()), off = scrollZ(T), st = {};
-      const at = (tt) => { memberLocal(tg.m, tt, st); return V3(st.x - tg.m.side * 1.3, st.y + 0.15, st.z + P * tg.j + off + SPEED * (tt - T)); };
-      let I = at(T), dur = O.distanceTo(I) / BOLT_SPEED;
-      I = at(T + dur); dur = O.distanceTo(I) / BOLT_SPEED;
-      e = { m: tg.m, O, I, dur, Ti: T + dur, dir: I.clone().sub(O).normalize() };
-    }
-    strikeMemo.set(key, e);
-    return e;
-  }
+  const occ = (t0, t) => { const base = t0 + LOOP * Math.floor((t - t0) / LOOP); return [base + LOOP, base, base - LOOP]; };
+  /** How long ago member mi was knocked flat (−1 if on their feet). */
   function knockAge(mi, t) {
-    for (let k = 0; k < STRIKE_TIMES.length; k++) for (const T0 of occurrences(STRIKE_TIMES[k], t)) {
-      const e = resolveBolt(k, T0);
-      if (e && e.m.i === mi && t >= e.Ti && t - e.Ti < KNOCK_LEN) return t - e.Ti;
-    }
+    for (const sh of SHOTS) if (sh.m.i === mi) for (const Ti of occ(sh.Ti, t)) if (t >= Ti && t - Ti < KNOCK_LEN) return t - Ti;
     return -1;
+  }
+  /** The crow's aim at time t: it turns to each target in turn, fires, and settles. */
+  function crowAim(t) {
+    let atk = 0, yaw = 0, pitch = 0, wsum = 0;
+    for (const sh of SHOTS) for (const T of occ(sh.T, t)) {
+      const w = smooth(T - AIM_IN, T - 0.1, t) * (1 - smooth(T + 0.1, T + AIM_OUT, t));
+      if (w <= 0) continue;
+      atk = Math.max(atk, w); yaw += w * sh.aim.yaw; pitch += w * sh.aim.pitch; wsum += w;
+    }
+    if (wsum > 1) { yaw /= wsum; pitch /= wsum; }
+    return { atk, yaw, pitch };
   }
 
   // ── shield mesh ──
@@ -216,10 +229,12 @@ export function buildCombat(scene, { squad, crow }) {
   const P_FIRE = pool(24, () => sprite(FIRE_TEX, lin(2.6, 1.6, 0.8), true));
   const P_SMOKE = pool(260, () => sprite(SMOKE, lin(0.72, 0.7, 0.67), false));
   const P_DUST = pool(24, () => sprite(SMOKE, lin(0.22, 0.17, 0.11), false));
-  const boltGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 8).rotateX(Math.PI / 2);
-  const P_BOLT = pool(BOLTS * 2, () => new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: lin(7, 4.2, 1.4), transparent: true })));
-  const P_RING = pool(BOLTS * 2, () => new THREE.Mesh(new THREE.RingGeometry(0.6, 1, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: lin(0.9, 0.62, 0.3), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })));
-  const POOLS = [P_TRACER, P_BALL, P_FLASH, P_GLOW, P_FIRE, P_SMOKE, P_DUST, P_BOLT, P_RING];
+  const boltGeo = new THREE.CylinderGeometry(0.17, 0.17, 1, 10).rotateX(Math.PI / 2);
+  const P_BOLT = pool(4, () => new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: lin(7, 4.2, 1.4), transparent: true })));
+  const P_RING = pool(6, () => new THREE.Mesh(new THREE.RingGeometry(0.6, 1, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: lin(0.9, 0.62, 0.3), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })));
+  const beamGeo = new THREE.CylinderGeometry(0.045, 0.045, 1, 6).rotateX(Math.PI / 2).translate(0, 0, 0.5);
+  const P_BEAM = pool(4, () => new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: lin(2.4, 1.2, 0.35), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })));
+  const POOLS = [P_TRACER, P_BALL, P_FLASH, P_GLOW, P_FIRE, P_SMOKE, P_DUST, P_BOLT, P_RING, P_BEAM];
   const SPARK_MAX = 900;
   const sparkGeo = new THREE.BufferGeometry();
   sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARK_MAX * 3), 3));
@@ -299,40 +314,54 @@ export function buildCombat(scene, { squad, crow }) {
   }
 
   function drawStrikes(t) {
-    const atk = crowAttack(t);
-    if (atk > 0.01) for (const eye of EYES) glow(P_GLOW, crow.rig.localToWorld(p1.copy(eye)), 0.25 + 0.9 * atk, atk);
-    for (let k = 0; k < STRIKE_TIMES.length; k++) for (const T0 of occurrences(STRIKE_TIMES[k], t)) {
-      for (let b = 0; b < BOLTS; b++) {
-        const Tb = T0 + b * BOLT_GAP, age = t - Tb;
-        if (age < -0.45 || age > 3) continue;
-        const e = resolveBolt(k, Tb);
-        if (!e) continue;
-        if (age < 0) { if (b === 0) glow(P_FLASH, crow.rig.localToWorld(p1.copy(BEAK_TIP)), 0.3 + 1.6 * (1 + age / 0.45), 0.5 + 0.5 * (1 + age / 0.45)); continue; }
-        if (age < e.dur) {
-          const bolt = P_BOLT.next();
-          bolt.position.copy(e.O).lerp(e.I, age / e.dur);
-          bolt.lookAt(p2.copy(bolt.position).add(e.dir));
-          bolt.scale.set(1, 1, 2.6); bolt.material.opacity = 1;
-          glow(P_GLOW, bolt.position, 1.2, 1);
-          if (age < 0.06) glow(P_FLASH, e.O, 1.8 * (1 - age / 0.06));
-          continue;
+    const aim = crowAim(t);
+    if (aim.atk > 0.01) for (const eye of EYES) glow(P_GLOW, crow.rig.localToWorld(p1.copy(eye)), 0.25 + 0.8 * aim.atk, aim.atk);
+    for (const sh of SHOTS) for (const T of occ(sh.T, t)) {
+      const age = t - T;
+      if (age < -AIM_IN || age > 3) continue;
+      if (age < 0) {
+        // locking on: a faint beam from the beak to the target, and a charge at the beak
+        const k = 1 + age / AIM_IN;
+        const beak = crow.rig.localToWorld(p1.copy(BEAK_TIP));
+        const tgt = p2.copy(sh.I).setZ(sh.I.z - SPEED * (sh.Ti - t));   // where the target is now
+        const beam = P_BEAM.next();
+        beam.position.copy(beak);
+        beam.lookAt(tgt);
+        beam.scale.set(1, 1, beak.distanceTo(tgt));
+        beam.material.opacity = 0.75 * smooth(0, 0.3, k) * (0.8 + 0.2 * Math.sin(t * 90));
+        glow(P_GLOW, tgt, 1.1 + 0.4 * Math.sin(t * 40), 0.9 * smooth(0.2, 0.8, k));   // target lock
+        glow(P_FLASH, beak, 0.25 + 1.3 * k, 0.4 + 0.6 * k);
+        continue;
+      }
+      if (age < sh.dur) {
+        const bolt = P_BOLT.next();
+        bolt.position.copy(sh.O).lerp(sh.I, age / sh.dur);
+        bolt.lookAt(p2.copy(bolt.position).add(sh.dir));
+        bolt.scale.set(1, 1, 2.4); bolt.material.opacity = 1;
+        glow(P_GLOW, bolt.position, 1.8, 1);
+        if (age < 0.06) glow(P_FLASH, sh.O, 1.8 * (1 - age / 0.06));
+        continue;
+      }
+      // direct hit on the soldier's chest: flash, a burst of sparks, a shock ring on the
+      // ground under them and kicked-up dust (all of it moves with the ground)
+      const ha = age - sh.dur, r = rng(9000 + sh.i * 31);
+      const atI = (out) => out.copy(sh.I).setZ(sh.I.z + SPEED * ha);
+      const atG = (out) => atI(out).setY(sh.gy + 0.06);
+      if (ha < 0.14) glow(P_FLASH, atI(p1), 4.5 * (1 - ha / 0.14));
+      if (ha < 0.35) glow(P_FIRE, atI(p1).addScaledVector(sh.dir, -0.3), 0.8 + ha * 7, Math.pow(1 - ha / 0.35, 1.4));
+      if (ha < 0.6) { const ring = P_RING.next(); atG(ring.position); ring.scale.setScalar(0.6 + ha * 9); ring.material.opacity = 0.5 * Math.pow(1 - ha / 0.6, 2); }
+      if (ha < 0.9) {
+        const fade = 1 - ha / 0.9;
+        for (let i = 0; i < 22; i++) {
+          tmp.set(r() - 0.5, r() * 0.8, r() - 0.5).normalize().addScaledVector(sh.dir, 0.6).normalize();
+          atI(p1).addScaledVector(tmp, (3 + r() * 7) * ha); p1.y -= 4.9 * ha * ha;
+          if (p1.y < sh.gy) continue;
+          spark(p1, 3.2 * fade, 2 * fade, 0.7 * fade);
         }
-        const ha = age - e.dur, drift = SPEED * ha, r = rng(9000 + k * 31 + b);
-        const at = (out) => out.copy(e.I).setZ(e.I.z + drift);
-        if (ha < 0.4) { glow(P_FIRE, at(p1).setY(e.I.y + 0.5 + ha * 3), (2 + ha * 12) * (1 - b * 0.15), Math.pow(1 - ha / 0.4, 1.3)); if (ha < 0.1) glow(P_FLASH, at(p1).setY(e.I.y + 0.4), 4 * (1 - ha / 0.1)); }
-        if (ha < 0.65) { const ring = P_RING.next(); at(ring.position).y += 0.08; ring.scale.setScalar(1 + ha * 13); ring.material.opacity = 0.55 * Math.pow(1 - ha / 0.65, 2); }
-        if (ha < 1.2) {
-          const fade = 1 - ha / 1.2;
-          for (let i = 0; i < 16; i++) {
-            at(p1).add(tmp.set((r() - 0.5) * 9 * ha, (5 + r() * 9) * ha - 4.9 * ha * ha, (r() - 0.5) * 9 * ha));
-            if (p1.y < e.I.y) continue;
-            if (i % 3 === 0) spark(p1, 3.2 * fade, 2 * fade, 0.7 * fade); else spark(p1, 0.22 * fade, 0.17 * fade, 0.11 * fade);
-          }
-        }
-        if (ha < 1.6) for (let i = 0; i < 3; i++) {
-          at(p1).add(tmp.set((i - 1) * (0.6 + ha * 0.8), 0.5 + ha * (0.7 + i * 0.25), (r() - 0.5) * 1.2));
-          puff(P_DUST, p1, 1.1 + ha * 2 + i * 0.3, 0.5 * Math.pow(1 - ha / 1.6, 1.5) * smooth(0, 0.06, ha), k * 3 + b + i * 1.7 + ha * 0.3);
-        }
+      }
+      if (ha < 1.6) for (let i = 0; i < 3; i++) {
+        atG(p1).add(tmp.set((i - 1) * (0.5 + ha * 0.7), 0.3 + ha * (0.6 + i * 0.2), (r() - 0.5) * 1.0));
+        puff(P_DUST, p1, 0.9 + ha * 1.8 + i * 0.3, 0.45 * Math.pow(1 - ha / 1.6, 1.5) * smooth(0, 0.06, ha), sh.i * 3 + i * 1.7 + ha * 0.3);
       }
     }
   }
@@ -341,7 +370,6 @@ export function buildCombat(scene, { squad, crow }) {
   const aimTmp = {}, stTmp = {};
   function update(t, face, { showFx = true } = {}) {
     facing = face;
-    strikeMemo.clear();
     POOLS.forEach((p) => p.begin());
     hits.length = 0; sparkCount = 0;
     for (const m of members) for (const c of m.copies) { c.kick = 0; c.recoil = 0; }
@@ -372,5 +400,5 @@ export function buildCombat(scene, { squad, crow }) {
     for (let i = 0; i < MAX_HITS; i++) { const h = hits[i]; if (h) { U.uHits.value[i].set(h.dir.x, h.dir.y, h.dir.z, h.age); U.uStr.value[i] = h.str; } else U.uHits.value[i].w = -1; }
     fx.visible = shield.visible = showFx;
   }
-  return { update, fx, shield };
+  return { update, fx, shield, crowAim, shots: SHOTS };
 }

@@ -8,7 +8,8 @@
     "build:offline": "node scripts/build.mjs --offline",
     "video": "node scripts/render-3d.mjs",
     "preview": "node scripts/render-3d.mjs --preview",
-    "assets": "node scripts/fetch-assets.mjs"
+    "assets": "node scripts/fetch-assets.mjs",
+    "check:strikes": "node scripts/check-strikes.mjs"
   },
   "engines": {
     "node": ">=20"

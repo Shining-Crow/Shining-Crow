@@ -9,6 +9,7 @@
 | `npm install && npm run video` | Downloads the 3D assets on first run (see below), then renders the hero crow portrait, `crow-realm.webp` (square loop), `crow-realm-wide.webp` (wide loop), `showreel.mp4` (1080p) and `showreel.jpg`, all supersampled. Run `npm run build` afterwards so the new crow lands in the slides |
 | `npm run assets` | Just downloads the 3D assets into `.assets/` (git-ignored, ~115 MB) |
 | `npm run preview` | Writes 3D preview stills to `.preview/` |
+| `npm run check:strikes` | Checks every crow bolt in the rendered scene: it leaves the beak, clears the ground and river, and hits its target |
 
 ## Design: "Iridescent"
 
@@ -44,7 +45,7 @@ The hero and CTA slides link to your first contact in `cta.contacts` (your email
 
 ## 3D (`scripts/3d/`)
 
-A deterministic Three.js film, rendered frame by frame in headless Chrome and encoded with ffmpeg. A crow flies down a forested river valley at golden hour. A special-forces unit on the banks fires rifles and muzzle-loading cannons at it. Every round breaks on its hex-energy shield, and twice a loop it strikes forward with energy bolts that knock a soldier flat. Everything, including the firing schedule, is a pure function of time, so the 8-second loops are seamless and any frame can be rendered on its own.
+A deterministic Three.js film, rendered frame by frame in headless Chrome and encoded with ffmpeg. A crow flies down a forested river valley at golden hour. A special-forces unit on the banks fires rifles and muzzle-loading cannons at it. Every round breaks on its hex-energy shield. Twice a loop the crow strikes back: it turns to three soldiers in turn, locks on with a targeting beam, and fires one bolt at each. Every shot is solved ahead of time from the crow's exact beak position to the target's chest at the moment of impact, so all six bolts hit and knock their target flat; `npm run check:strikes` verifies this against the rendered scene. Everything, including the firing schedule, is a pure function of time, so the 8-second loops are seamless and any frame can be rendered on its own.
 
 | Module | What it does |
 | --- | --- |
@@ -75,4 +76,4 @@ To get an **inline video player** on GitHub:
 
 - **All copy**: `profile.config.json`. That covers hero headline, availability, services, process, principles, projects and contacts. Contacts with an empty `value` are hidden. The process and principles are sensible defaults; rewrite them in your own words.
 - **Palette and shared components**: `scripts/lib/ui.mjs`.
-- **3D**: camera shots and the showreel edit are `SHOTS` / `REEL` in `scripts/3d/scene.js`; the unit's positions are `ROSTER` in `squad.js`; firing rhythm, weapons and the crow's strikes are `ROLE_FIRE`, `WEAPON` and `STRIKE_TIMES` in `combat.js`; the sky is chosen in `world.js` and fetched by `scripts/fetch-assets.mjs`.
+- **3D**: camera shots and the showreel edit are `SHOTS` / `REEL` in `scripts/3d/scene.js`; the unit's positions are `ROSTER` in `squad.js`; firing rhythm, weapons and the crow's strikes are `ROLE_FIRE`, `WEAPON` and `VOLLEYS` / `SHOT_GAP` in `combat.js`; the sky is chosen in `world.js` and fetched by `scripts/fetch-assets.mjs`.

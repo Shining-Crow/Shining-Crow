@@ -17,9 +17,9 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { LOOP, TAU, SPEED, lerp, ease, smooth, scrollZ, V3 } from './core.js';
 import { buildWorld } from './world.js';
 import { buildForest } from './forest.js';
-import { buildCrow, crowPos } from './crow.js';
+import { buildCrow, crowPos, crowRot } from './crow.js';
 import { buildSquad, CLEARINGS } from './squad.js';
-import { buildCombat, crowAttack } from './combat.js';
+import { buildCombat } from './combat.js';
 
 const q = new URLSearchParams(location.search);
 const W = Number(q.get('w')) || 960;
@@ -70,6 +70,7 @@ const crow = buildCrow();
 scene.add(crow.group);
 const squad = await buildSquad(world.terrain);
 const combat = buildCombat(scene, { squad, crow });
+if (q.has("debug")) window.__dbg = { combat, squad, crow };
 
 // title card (DOM overlay, so the type is crisp at any resolution)
 const title = document.createElement('div');
@@ -87,8 +88,8 @@ function updateWorld(t) {
   world.water.userData.setTime(t);
   forest.setTime(t);
   crowPos(t, crow.group.position);
-  crow.group.rotation.set(0, Math.sin((TAU * t) / LOOP) * 0.05, Math.cos((TAU * t) / LOOP) * 0.1);
-  crow.pose(t, crowAttack(t));
+  crowRot(t, crow.group.rotation);
+  crow.pose(t, combat.crowAim(t));
   crow.group.updateMatrixWorld(true);
   combat.update(t, 'back');
 }

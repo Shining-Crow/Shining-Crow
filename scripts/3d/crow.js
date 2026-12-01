@@ -15,6 +15,25 @@ export const BEAK_TIP = new THREE.Vector3(0, 0.016, -0.232); // crow-local (real
 export const EYES = [-1, 1].map((s) => new THREE.Vector3(s * 0.031, 0.034, -0.142));
 /** The crow holds station over the valley (world scrolls past), bobbing with each wingbeat. */
 export const crowPos = (t, out = new THREE.Vector3()) => out.set(Math.sin((TAU * t) / LOOP) * 0.7, 1.6 - Math.sin((TAU * FLAPS * t) / LOOP) * 0.16, 0);
+/** The crow's banking (world group rotation) at time t. */
+export const crowRot = (t, out = new THREE.Euler()) => out.set(0, Math.sin((TAU * t) / LOOP) * 0.05, Math.cos((TAU * t) / LOOP) * 0.1);
+/** Body orientation inside the group: stroke pitch plus the aim toward a target. */
+export function rigEuler(t, aim, out = new THREE.Euler()) {
+  const ph = (TAU * FLAPS * t) / LOOP;
+  return out.set(-0.03 * Math.cos(ph) + aim.pitch, aim.yaw, 0, 'YXZ');
+}
+// scratch hierarchy mirroring crow.group → rig, for analytic beak positions
+const _g = new THREE.Object3D(), _r = new THREE.Object3D();
+_g.add(_r);
+/** World position of the beak tip at time t for a given aim (matches the rendered crow exactly). */
+export function beakAt(t, aim, out = new THREE.Vector3()) {
+  _g.scale.setScalar(CROW_SCALE);
+  crowPos(t, _g.position);
+  crowRot(t, _g.rotation);
+  rigEuler(t, aim, _r.rotation);
+  _g.updateMatrixWorld(true);
+  return _r.localToWorld(out.copy(BEAK_TIP));
+}
 
 // ── textures ──
 function featherTexture(kind) {
@@ -232,10 +251,12 @@ export function buildCrow() {
   rig.traverse((o) => { if (o.isMesh) o.castShadow = true; });
 
   /**
-   * Pose at time t. `attack` (0..1) dips the head and lifts the wings into a strike.
-   * Returns nothing; the crow's world transform is set by the caller.
+   * Pose at time t. `aim` = { atk (0..1), yaw, pitch }: the body turns toward the current
+   * target and the wings lift as it strikes. A bare number is treated as a dip-only attack.
    */
-  function pose(t, attack = 0) {
+  function pose(t, aim = 0) {
+    if (typeof aim === 'number') aim = { atk: aim, yaw: 0, pitch: -0.22 * aim };
+    const attack = aim.atk;
     const ph = (TAU * FLAPS * t) / LOOP;
     const up = Math.max(0, Math.cos(ph));                // >0 while the wings rise (upstroke)
     const fold = 0.62 * smooth(0.15, 1, up) * (1 - 0.4 * attack);
@@ -253,7 +274,7 @@ export function buildCrow() {
     }
     tailFeathers.forEach((m, i) => { const k = (i - 5.5) / 5.5; m.rotation.y = k * (0.32 + 0.05 * Math.sin(ph + 1)); });
     tail.rotation.x = -0.06 + 0.05 * Math.sin(ph + 0.8) + 0.1 * attack;
-    rig.rotation.x = -0.03 * Math.cos(ph) - 0.22 * attack;   // pitch with the stroke; dip into a strike
+    rigEuler(t, aim, rig.rotation);                         // pitch with the stroke; turn and dip toward the target
   }
 
   return { group: crow, rig, pose, materials: MAT };
