@@ -9,7 +9,8 @@
     "video": "node scripts/render-3d.mjs",
     "preview": "node scripts/render-3d.mjs --preview",
     "assets": "node scripts/fetch-assets.mjs",
-    "check:strikes": "node scripts/check-strikes.mjs"
+    "check:strikes": "node scripts/check-strikes.mjs",
+    "check:impacts": "node scripts/check-impacts.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -1,16 +1,16 @@
-// Combat: the squad's fire schedule, projectiles and effects, the crow's shield, and the
+// Combat: the squad's fire schedule, projectiles and effects, rounds striking the crow (it is
+// armoured by its own plumage: bullets ricochet, shells detonate, it takes no damage), and the
 // crow's forward strikes. Every event is resolved analytically from its firing time T, so
 // any frame can be rendered independently and the loop stays seamless.
 import * as THREE from 'three';
 import { LOOP, P, SPEED, TAU, rng, smooth, lin, wrap, V3, canvasTex, scrollZ, scrollWraps } from './core.js';
-import { crowPos, beakAt, BEAK_TIP, EYES } from './crow.js';
+import { crowPos, beakAt, crowFrame, bodySurface, BEAK_TIP, EYES } from './crow.js';
 import { memberLocal, shoulderHeight, COPIES } from './squad.js';
 import { height, riverX } from './world.js';
 
-// ── shield ──
-export const SHIELD = { RX: 4.6, RY: 3.1, RZ: 3.4, OFF: V3(0, 0.2, -0.15) };
-export const shieldCenter = (t, out = V3()) => crowPos(t, out).add(SHIELD.OFF);
-const MAX_HITS = 16;
+// ── where the squad aims: the middle of the crow's body ──
+const AIM_OFF = V3(0, 0.05, -0.1);
+export const crowCenter = (t, out = V3()) => crowPos(t, out).add(AIM_OFF);
 
 // ── strikes: twice a loop the crow aims at three soldiers in turn and fires one bolt at each.
 // Every shot is solved ahead of time (beak → the target's chest at the moment of impact),
@@ -52,13 +52,13 @@ export function buildCombat(scene, { squad, crow }) {
   // ── geometry of a shot ──
   const up = V3(0, 1, 0), eul = new THREE.Euler(0, 0, 0, 'YXZ'), qq = new THREE.Quaternion();
   const yawOf = (d) => Math.atan2(-d.x, -d.z), pitchOf = (d) => Math.asin(Math.max(-1, Math.min(1, d.y)));
-  const aimAt = (W, from, t, out) => { shieldCenter(t, out); out.y += from.distanceTo(out) * W.loft; return out; };
+  const aimAt = (W, from, t, out) => { crowCenter(t, out); out.y += from.distanceTo(out) * W.loft; return out; };
   /** Shoulder anchor (world) of a member's copy j at time T, plus its aim. */
   function rifleState(m, st, j, T, out = {}) {
     const off = scrollZ(T);
     const base = V3(st.x, st.y, st.z + P * j + off);
     if (m.role === 'cannon') { const cz = m.crew.z, cx = riverX(cz) + m.side * m.crew.d; base.set(cx, height(cx, cz), cz + P * j + off); }
-    const tgt = shieldCenter(T, V3());
+    const tgt = crowCenter(T, V3());
     const flat = tgt.clone().sub(base); flat.y = 0;
     const yaw = Math.atan2(-flat.x, -flat.z);
     const right = V3(Math.cos(yaw), 0, -Math.sin(yaw)), fwd = V3(-Math.sin(yaw), 0, -Math.cos(yaw));
@@ -69,7 +69,7 @@ export function buildCombat(scene, { squad, crow }) {
   function cannonState(m, j, T) {
     const off = scrollZ(T), W = WEAPON.cannon;
     const rootPos = V3(m.x, m.y0, m.zl + P * j + off);
-    const tgt0 = shieldCenter(T, V3());
+    const tgt0 = crowCenter(T, V3());
     const yaw0 = Math.atan2(-(tgt0.x - rootPos.x), -(tgt0.z - rootPos.z));
     const pivot = squad.cannonPivotWorld(m, j, off, yaw0, V3());
     const tgt = aimAt(W, pivot, T, V3());
@@ -91,14 +91,21 @@ export function buildCombat(scene, { squad, crow }) {
       O = V3(0, -0.01, -squad.rifleLength).applyQuaternion(qq).add(rs.anchor);
       dir = rs.dir;
     }
-    const dur = O.distanceTo(shieldCenter(T, V3())) / W.speed;
-    const C = shieldCenter(T + dur, V3());
-    const d = O.clone().sub(C).normalize().add(V3(...s.jit)).normalize();
-    const k = 1 / Math.sqrt((d.x / SHIELD.RX) ** 2 + (d.y / SHIELD.RY) ** 2 + (d.z / SHIELD.RZ) ** 2);
-    const local = d.multiplyScalar(k), I = C.clone().add(local);
-    const n = V3(local.x / SHIELD.RX ** 2, local.y / SHIELD.RY ** 2, local.z / SHIELD.RZ ** 2).normalize();
-    const v = I.clone().sub(O).normalize(), R = v.clone().addScaledVector(n, -2 * v.dot(n)).normalize();
-    return { m, W, j, O, I, n, v, R, dir, dur, arc: (O.distanceTo(I) * W.loft) / 4, hitDir: V3(local.x / SHIELD.RX, local.y / SHIELD.RY, local.z / SHIELD.RZ) };
+    // where on the body it lands: the side facing the shooter, spread over chest, flanks and back
+    let dur = O.distanceTo(crowCenter(T, V3())) / W.speed, I = V3(), n = V3();
+    for (let it = 0; it < 3; it++) {
+      const F = crowFrame(T + dur, crowAim(T + dur));
+      const toShooter = O.clone().applyMatrix4(F.clone().invert()).normalize();   // crow-local
+      const th = Math.atan2(toShooter.x, toShooter.y / 0.86) + s.jit[0] * 1.4;
+      const z = Math.max(-0.11, Math.min(0.08, -0.02 + toShooter.z * 0.06 + s.jit[2] * 0.12));
+      bodySurface(z, th, I, n);
+      I.applyMatrix4(F);
+      n.transformDirection(F);
+      dur = O.distanceTo(I) / W.speed;
+    }
+    const v = I.clone().sub(O).normalize();
+    const R = v.clone().addScaledVector(n, -2 * v.dot(n)).normalize();         // ricochet direction
+    return { m, W, j, O, I, n, v, R, dir, dur, arc: (O.distanceTo(I) * W.loft) / 4 };
   }
   const flightPos = (e, s, out) => out.copy(e.O).lerp(e.I, s).add(V3(0, 4 * s * (1 - s) * e.arc, 0));
 
@@ -162,34 +169,6 @@ export function buildCombat(scene, { squad, crow }) {
     return { atk, yaw, pitch };
   }
 
-  // ── shield mesh ──
-  const shield = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false,
-    uniforms: { uHits: { value: Array.from({ length: MAX_HITS }, () => new THREE.Vector4(0, 1, 0, -1)) }, uStr: { value: new Array(MAX_HITS).fill(0) } },
-    vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `#define N ${MAX_HITS}
-      uniform vec4 uHits[N]; uniform float uStr[N]; varying vec3 vP;
-      float hexDist(vec2 p){ p = abs(p); return max(dot(p, normalize(vec2(1., 1.7320508))), p.x); }
-      float hexEdge(vec2 uv){ vec2 r = vec2(1., 1.7320508), h = r * .5; vec2 a = mod(uv, r) - h, b = mod(uv - h, r) - h; vec2 g = dot(a, a) < dot(b, b) ? a : b; return smoothstep(.41, .49, hexDist(g)); }
-      void main(){
-        vec3 p = normalize(vP);
-        vec2 uv = vec2(atan(p.y, p.z) / 6.2831853 * 48., asin(clamp(p.x, -1., 1.)) / 3.14159265 * 24. * 1.7320508);
-        float edge = hexEdge(uv), glow = 0., hot = 0.;
-        for (int i = 0; i < N; i++) {
-          vec4 h = uHits[i]; if (h.w < 0.) continue;
-          float ang = acos(clamp(dot(p, h.xyz), -1., 1.)), s = uStr[i];
-          float core = exp(-ang * ang * 70. / s) * exp(-h.w * 7.) * s;
-          float ring = exp(-pow((ang - h.w * .9) * 14., 2.)) * exp(-h.w * 6.) * s * (1. - smoothstep(.3, .6, h.w * .9));
-          glow += core + ring * .7; hot += core;
-        }
-        float a = glow * (.1 + edge * .7);
-        gl_FragColor = vec4(mix(vec3(.5, .8, 1.), vec3(1., .9, .72), clamp(hot, 0., 1.)) * a, 1.);
-      }`,
-  }));
-  shield.scale.set(SHIELD.RX, SHIELD.RY, SHIELD.RZ);
-  shield.renderOrder = 5;
-  scene.add(shield);
-
   // ── effect pools ──
   const fx = new THREE.Group();
   scene.add(fx);
@@ -248,7 +227,6 @@ export function buildCombat(scene, { squad, crow }) {
   const puff = (pl, pos, scale, opacity, rot) => { const s = pl.next(); s.position.copy(pos); s.scale.setScalar(scale); s.material.opacity = opacity; s.material.rotation = rot; };
   let sparkCount = 0;
   const spark = (pos, r, g, b) => { if (sparkCount >= SPARK_MAX) return; sparkGeo.attributes.position.array.set([pos.x, pos.y, pos.z], sparkCount * 3); sparkGeo.attributes.color.array.set([r, g, b], sparkCount * 3); sparkCount++; };
-  const hits = [];
 
   function drawShot(s, e, age, t, T) {
     const W = e.W, type = W.type, drift = SPEED * age;
@@ -288,28 +266,53 @@ export function buildCombat(scene, { squad, crow }) {
         const tr = P_TRACER.next(); tr.position.copy(p1); tr.lookAt(p2); tr.scale.set(1, 1, 4); tr.material.opacity = 1;
       } else {
         P_BALL.next().position.copy(p1);
+        glow(P_GLOW, p3.copy(p1).addScaledVector(e.dir, -0.16), 0.45 + 0.15 * Math.sin(age * 60), 0.9);   // lit fuse
         for (let i = 1; i <= 4; i++) if (sp - i * 0.03 > 0) puff(P_SMOKE, flightPos(e, sp - i * 0.03, p3).setZ(p3.z + i * 0.3), 0.3 + i * 0.12, 0.18 / i, s.seed + i);
       }
       return;
     }
-    // ── it hit the shield. The shield wins. ──
+    // ── it hits the crow. The crow doesn't care. ──
     const ha = age - e.dur;
-    if (ha < 0.9) hits.push({ dir: e.hitDir, age: ha, str: W.strength });
-    if (ha < 0.1) glow(P_FLASH, e.I, W.flash * 1.6 * (1 - ha / 0.1), 1);
-    if (ha < 0.7) {
-      const r = rng(s.seed), n = type === 'ball' ? 22 : 6, fade = 1 - ha / 0.7;
-      for (let i = 0; i < n; i++) {
-        tmp.set(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(1.3).add(e.R).normalize();
-        p1.copy(e.I).addScaledVector(tmp, (6 + r() * 14) * ha); p1.y -= 4.9 * ha * ha;
-        spark(p1, 3 * fade, 1.9 * fade, 0.8 * fade);
+    const r = rng(s.seed);
+    if (type === 'tracer') {
+      // bullet strikes the feathers and ricochets off the body in a spray of sparks
+      if (ha < 0.06) glow(P_FLASH, e.I, 0.9 * (1 - ha / 0.06), 1);
+      if (ha < 0.5) {
+        const fade = 1 - ha / 0.5;
+        for (let i = 0; i < 9; i++) {
+          tmp.set(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(0.9).add(e.R).normalize();
+          p1.copy(e.I).addScaledVector(tmp, (5 + r() * 11) * ha); p1.y -= 4.9 * ha * ha; p1.z += SPEED * ha;
+          spark(p1, 3.4 * fade, 2.2 * fade, 1 * fade);
+        }
+      }
+      if (ha < 0.3) { const tr = P_TRACER.next(); tr.position.copy(e.I).addScaledVector(e.R, 70 * ha + 0.6); tr.lookAt(p2.copy(tr.position).add(e.R)); tr.scale.set(1, 1, 3.5); tr.material.opacity = 1 - ha / 0.3; }
+      return;
+    }
+    // shell detonates on contact: white flash, an expanding fireball, debris and a smoke cloud
+    // that the crow flies straight out of (the air, like the ground, streams past at SPEED)
+    const wind = (out) => out.setZ(out.z + SPEED * ha);
+    if (ha < 0.08) glow(P_FLASH, e.I, 4 * (1 - ha / 0.08), 1);
+    if (ha < 0.55) for (let i = 0; i < 5; i++) {
+      tmp.set(r() - 0.5, r() - 0.4, r() - 0.5).normalize();
+      p1.copy(e.I).addScaledVector(tmp, (0.4 + i * 0.25) * (0.3 + ha * 4)).addScaledVector(e.n, 0.3);
+      glow(P_FIRE, wind(p1), (1.2 + ha * 7) * (1 - i * 0.1), Math.pow(1 - ha / 0.55, 1.3));
+    }
+    if (ha < 1.1) {
+      const fade = 1 - ha / 1.1;
+      for (let i = 0; i < 28; i++) {
+        tmp.set(r() - 0.5, r() - 0.5, r() - 0.5).normalize().addScaledVector(e.n, 0.5).normalize();
+        p1.copy(e.I).addScaledVector(tmp, (8 + r() * 14) * ha); p1.y -= 4.9 * ha * ha;
+        if (i % 4) spark(wind(p1), 3.2 * fade, 1.8 * fade, 0.6 * fade); else spark(wind(p1), 0.25 * fade, 0.2 * fade, 0.16 * fade);
       }
     }
-    if (type === 'tracer') {
-      if (ha < 0.35) { const tr = P_TRACER.next(); tr.position.copy(e.I).addScaledVector(e.R, 60 * ha + 1.2); tr.lookAt(p2.copy(tr.position).add(e.R)); tr.scale.set(1, 1, 4); tr.material.opacity = 1 - ha / 0.35; }
-    } else if (ha < 2.2) {
-      // the ball glances off the shield and tumbles away
-      p1.copy(e.I).addScaledVector(e.R, 16 * ha).add(tmp.set(0, -4.9 * ha * ha, SPEED * 0.3 * ha));
-      P_BALL.next().position.copy(p1);
+    if (ha < 3.5) {
+      const k = ha / 3.5;
+      for (let i = 0; i < 6; i++) {
+        p1.copy(e.I).addScaledVector(tmp.set(Math.sin(s.seed + i * 2.4), Math.cos(s.seed * 1.3 + i) * 0.6 + 0.2, Math.sin(s.seed * 0.7 + i * 1.7)), 0.5 + ha * 1.4);
+        p1.y += ha * 0.5;
+        const dark = smooth(0.05, 0.6, ha); // starts as fire-lit smoke, cools to grey
+        puff(P_SMOKE, wind(p1), (1.1 + i * 0.2) * (1 + ha * 1.6), 0.7 * Math.pow(1 - k, 1.4) * smooth(0.04, 0.16, ha) * (0.6 + 0.4 * dark), s.seed + i * 1.9 + ha * 0.2);
+      }
     }
   }
 
@@ -371,7 +374,7 @@ export function buildCombat(scene, { squad, crow }) {
   function update(t, face, { showFx = true } = {}) {
     facing = face;
     POOLS.forEach((p) => p.begin());
-    hits.length = 0; sparkCount = 0;
+    sparkCount = 0;
     for (const m of members) for (const c of m.copies) { c.kick = 0; c.recoil = 0; }
     for (const s of FIRE) for (const T of occurrences(s.tf, t)) {
       const age = t - T;
@@ -393,12 +396,7 @@ export function buildCombat(scene, { squad, crow }) {
         if (m.role === 'cannon') { const cs = cannonState(m, c.j, t); squad.poseCannon(m, c, cs, c.recoil || 0); }
       }
     }
-    // shield
-    shieldCenter(t, shield.position);
-    hits.sort((a, b) => a.age - b.age);
-    const U = shield.material.uniforms;
-    for (let i = 0; i < MAX_HITS; i++) { const h = hits[i]; if (h) { U.uHits.value[i].set(h.dir.x, h.dir.y, h.dir.z, h.age); U.uStr.value[i] = h.str; } else U.uHits.value[i].w = -1; }
-    fx.visible = shield.visible = showFx;
+    fx.visible = showFx;
   }
-  return { update, fx, shield, crowAim, shots: SHOTS };
+  return { update, fx, crowAim, shots: SHOTS, fire: FIRE, resolve: (s, T, face = 'back') => { facing = face; return resolve(s, T); } };
 }

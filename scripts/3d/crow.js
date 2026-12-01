@@ -25,14 +25,42 @@ export function rigEuler(t, aim, out = new THREE.Euler()) {
 // scratch hierarchy mirroring crow.group → rig, for analytic beak positions
 const _g = new THREE.Object3D(), _r = new THREE.Object3D();
 _g.add(_r);
-/** World position of the beak tip at time t for a given aim (matches the rendered crow exactly). */
-export function beakAt(t, aim, out = new THREE.Vector3()) {
+/** The crow body's world matrix at time t for a given aim (matches the rendered crow exactly). */
+export function crowFrame(t, aim) {
   _g.scale.setScalar(CROW_SCALE);
   crowPos(t, _g.position);
   crowRot(t, _g.rotation);
   rigEuler(t, aim, _r.rotation);
   _g.updateMatrixWorld(true);
-  return _r.localToWorld(out.copy(BEAK_TIP));
+  return _r.matrixWorld;
+}
+/** World position of the beak tip at time t for a given aim. */
+export function beakAt(t, aim, out = new THREE.Vector3()) {
+  return out.copy(BEAK_TIP).applyMatrix4(crowFrame(t, aim));
+}
+
+// Body profile (radius, z) in crow-local metres, −z = forward. The torso is this profile
+// turned around z, squashed to 0.86 in y, with the head lifted and the belly flattened.
+const BODY_PROFILE = [[0.0, -0.168], [0.016, -0.163], [0.03, -0.153], [0.039, -0.139], [0.041, -0.124], [0.038, -0.108], [0.043, -0.09], [0.054, -0.066], [0.063, -0.035], [0.066, -0.002], [0.063, 0.03], [0.055, 0.06], [0.042, 0.09], [0.029, 0.115], [0.017, 0.136], [0.0, 0.152]];
+const bodyRadius = (z) => {
+  for (let i = 1; i < BODY_PROFILE.length; i++) {
+    const [r1, z1] = BODY_PROFILE[i], [r0, z0] = BODY_PROFILE[i - 1];
+    if (z <= z1) return r0 + ((r1 - r0) * (z - z0)) / (z1 - z0);
+  }
+  return 0;
+};
+/**
+ * A point on the crow's body surface (crow-local) at body station z and angle th around the
+ * body axis (0 = top, ±π/2 = flanks, π = belly), plus its outward normal.
+ */
+export function bodySurface(z, th, out = new THREE.Vector3(), nrm = new THREE.Vector3()) {
+  const r = bodyRadius(z), lift = 0.024 * smooth(-0.085, -0.135, z);
+  let y = Math.cos(th) * r * 0.86;
+  if (y < 0) y *= 1 + 0.12 * smooth(0, -0.06, z);
+  out.set(Math.sin(th) * r, y + lift, z);
+  const dr = (bodyRadius(z + 0.004) - bodyRadius(z - 0.004)) / 0.008;
+  nrm.set(Math.sin(th) / r, Math.cos(th) / (0.86 * r), -dr / Math.max(r, 1e-3)).normalize();
+  return out;
 }
 
 // ── textures ──
@@ -159,7 +187,7 @@ export function buildCrow() {
 
   // body + head (lathe profile along z; −z is forward)
   // one continuous profile from the beak base to the tail, sampled through a smooth spline
-  const prof = [[0.0, -0.168], [0.016, -0.163], [0.03, -0.153], [0.039, -0.139], [0.041, -0.124], [0.038, -0.108], [0.043, -0.09], [0.054, -0.066], [0.063, -0.035], [0.066, -0.002], [0.063, 0.03], [0.055, 0.06], [0.042, 0.09], [0.029, 0.115], [0.017, 0.136], [0.0, 0.152]];
+  const prof = BODY_PROFILE;
   const curve = new THREE.CatmullRomCurve3(prof.map(([r0, z]) => new THREE.Vector3(r0, z, 0)), false, 'centripetal');
   const pts = curve.getPoints(90).map((v) => new THREE.Vector2(Math.max(0, v.x), v.y));
   pts[0].x = 0; pts[pts.length - 1].x = 0;

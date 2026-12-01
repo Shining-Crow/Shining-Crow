@@ -9,6 +9,7 @@
 | `npm install && npm run video` | Downloads the 3D assets on first run (see below), then renders the hero crow portrait, `crow-realm.webp` (square loop), `crow-realm-wide.webp` (wide loop), `showreel.mp4` (1080p) and `showreel.jpg`, all supersampled. Run `npm run build` afterwards so the new crow lands in the slides |
 | `npm run assets` | Just downloads the 3D assets into `.assets/` (git-ignored, ~115 MB) |
 | `npm run preview` | Writes 3D preview stills to `.preview/` |
+| `npm run check:impacts` | Checks every enemy round lands on the rendered crow's body (bullets ricochet, shells detonate) |
 | `npm run check:strikes` | Checks every crow bolt in the rendered scene: it leaves the beak, clears the ground and river, and hits its target |
 
 ## Design: "Iridescent"
@@ -45,7 +46,7 @@ The hero and CTA slides link to your first contact in `cta.contacts` (your email
 
 ## 3D (`scripts/3d/`)
 
-A deterministic Three.js film, rendered frame by frame in headless Chrome and encoded with ffmpeg. A crow flies down a forested river valley at golden hour. A special-forces unit on the banks fires rifles and muzzle-loading cannons at it. Every round breaks on its hex-energy shield. Twice a loop the crow strikes back: it turns to three soldiers in turn, locks on with a targeting beam, and fires one bolt at each. Every shot is solved ahead of time from the crow's exact beak position to the target's chest at the moment of impact, so all six bolts hit and knock their target flat; `npm run check:strikes` verifies this against the rendered scene. Everything, including the firing schedule, is a pure function of time, so the 8-second loops are seamless and any frame can be rendered on its own.
+A deterministic Three.js film, rendered frame by frame in headless Chrome and encoded with ffmpeg. A crow flies down a forested river valley at golden hour. A special-forces unit on the banks fires rifles and cannons at it, and every round strikes the crow: bullets ricochet off its plumage in a spray of sparks and shells detonate against it, and it flies on completely unharmed. Twice a loop the crow strikes back: it turns to three soldiers in turn, locks on with a targeting beam, and fires one bolt at each. Every shot is solved ahead of time from the crow's exact beak position to the target's chest at the moment of impact, so all six bolts hit and knock their target flat; `npm run check:strikes` verifies this against the rendered scene. Everything, including the firing schedule, is a pure function of time, so the 8-second loops are seamless and any frame can be rendered on its own.
 
 | Module | What it does |
 | --- | --- |
@@ -54,7 +55,7 @@ A deterministic Three.js film, rendered frame by frame in headless Chrome and en
 | `forest.js` | ~2,000 generated conifers (scanned bark, needle-card crowns with bent normals and alpha shadows), wind-swept meadow grass, scanned rocks, ferns, stumps and fallen trunks |
 | `crow.js` | An anatomical crow: shoulder→elbow→wrist wing chains with 10 primaries, 11 secondaries, tertials and three covert rows, a 12-feather tail, shingled contour feathers, and a 1 Hz wingbeat that folds the wrist and opens the primaries on the upstroke |
 | `squad.js` | Rigged, animated operators re-skinned in coyote/multicam, holding a scanned rifle with two-bone IK on both arms; kneeling marksmen (leg IK), sprinting scouts, and scanned cannons that traverse, elevate and recoil |
-| `combat.js` | Fire schedule, ballistic projectiles, black-powder smoke, ricochets, the shield, the crow's strikes and knock-downs |
+| `combat.js` | Fire schedule, ballistic projectiles aimed at points on the crow's body, black-powder smoke, ricochets and shell detonations, the crow's strikes and knock-downs |
 | `scene.js` | Renderer, post (bloom, split-tone grade, vignette, grain), camera shots, showreel edit, title card |
 
 ### Third-party assets (downloaded by `scripts/fetch-assets.mjs`)

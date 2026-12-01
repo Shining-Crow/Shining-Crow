@@ -1,13 +1,14 @@
 // "Crow's Realm" — a deterministic Three.js film rendered frame-by-frame in headless Chrome.
 //
 // A giant crow flies down a forested river valley at golden hour. A special-forces unit on
-// the banks opens fire with rifles and cannons; every round breaks on the crow's shield.
+// the banks opens fire with rifles and cannons; bullets ricochet off the crow and shells
+// burst against it, and it flies on untouched.
 // Twice a loop the crow strikes forward with energy bolts and knocks a soldier flat.
 // Everything is a pure function of time, so the 8-second `loop` shot repeats seamlessly.
 //
 //   core.js    timing, math and asset loading      world.js   sky, sun, terrain, river
 //   forest.js  conifers, grass, scanned props      crow.js    the crow (anatomical rig)
-//   squad.js   operators (IK) and cannons          combat.js  fire, shield, strikes, FX
+//   squad.js   operators (IK) and cannons          combat.js  fire, impacts, strikes, FX
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
