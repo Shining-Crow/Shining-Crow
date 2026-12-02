@@ -1,5 +1,5 @@
 {
- "fetchedAt": "2026-12-01T07:21:36.250Z",
+ "fetchedAt": "2026-12-02T02:11:50.924Z",
  "user": {
   "login": "Shining-Crow",
   "name": "Shining Crow",
@@ -29,7 +29,7 @@
    "forks": 0,
    "url": "https://github.com/Shining-Crow/Shining-Crow",
    "homepage": null,
-   "updatedAt": "2026-12-01T07:21:15Z",
+   "updatedAt": "2026-12-01T07:21:37Z",
    "topics": []
   },
   {
@@ -114,7 +114,7 @@
   "TypeScript": 387476,
   "CSS": 52716,
   "PLpgSQL": 4886,
-  "JavaScript": 1543089,
+  "JavaScript": 1547465,
   "HTML": 26672,
   "Kotlin": 235897,
   "Shell": 2101,
@@ -1962,6 +1962,11 @@
    "date": "2026-12-01",
    "level": 1,
    "count": 1
+  },
+  {
+   "date": "2026-12-02",
+   "level": 0,
+   "count": 0
   }
  ]
 }
