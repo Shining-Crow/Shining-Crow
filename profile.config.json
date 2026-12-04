@@ -151,7 +151,7 @@
     "headline": ["Let's build", "something", "remarkable."],
     "sub": ["Got an {ai:AI}, {web:web}, {mobile:mobile} or {game:game} idea?", "Tell me about it — I love hard problems."],
     "contacts": [
-      { "label": "EMAIL", "value": "shiningcrow.dev@gmail.com", "url": "mailto:shiningcrow.dev@gmail.com", "icon": "chat", "accent": "mobile" },
+      { "label": "EMAIL", "value": "lord.voldemort11w@gmail.com", "url": "mailto:lord.voldemort11w@gmail.com", "icon": "chat", "accent": "mobile" },
       { "label": "GITHUB", "value": "github.com/Shining-Crow", "url": "https://github.com/Shining-Crow", "icon": "web", "accent": "web" },
       { "label": "LINKEDIN", "value": "", "url": "", "icon": "net", "accent": "ai" },
       { "label": "PORTFOLIO", "value": "", "url": "", "icon": "sparkle", "accent": "game" }

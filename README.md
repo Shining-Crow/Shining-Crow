@@ -5,11 +5,11 @@
 <!-- ========================================================= -->
 
 <p align="center">
-  <a href="mailto:shiningcrow.dev@gmail.com"><img src="assets/slides/hero.svg" width="100%" alt="Shining Crow — Senior AI Full Stack Engineer · Web + Mobile · Game Developer"/></a>
+  <a href="mailto:lord.voldemort11w@gmail.com"><img src="assets/slides/hero.svg" width="100%" alt="Shining Crow — Senior AI Full Stack Engineer · Web + Mobile · Game Developer"/></a>
 </p>
 
 <p align="center">
-  <a href="mailto:shiningcrow.dev@gmail.com"><img src="https://img.shields.io/badge/Email%20shiningcrow.dev%40gmail.com-f472b6?style=for-the-badge&logo=gmail&logoColor=white" alt="Email shiningcrow.dev@gmail.com"/></a>
+  <a href="mailto:lord.voldemort11w@gmail.com"><img src="https://img.shields.io/badge/Email%20lord.voldemort11w%40gmail.com-f472b6?style=for-the-badge&logo=gmail&logoColor=white" alt="Email lord.voldemort11w@gmail.com"/></a>
   <a href="https://github.com/Shining-Crow"><img src="https://img.shields.io/badge/GITHUB-7c3aed?style=for-the-badge&logo=github&logoColor=white" alt="GITHUB"/></a>
   <img src="https://hits.sh/github.com/Shining-Crow.svg?style=for-the-badge&label=PROFILE%20VIEWS&color=7c3aed&labelColor=0b0a1a" alt="profile views"/>
 </p>
@@ -61,7 +61,7 @@ I bring a game developer's obsession with <em>feel and performance</em> to every
 </table>
 
 <p>
-  <a href="mailto:shiningcrow.dev@gmail.com"><b>→ Let's work together</b></a>
+  <a href="mailto:lord.voldemort11w@gmail.com"><b>→ Let's work together</b></a>
 </p>
 
 </td>
@@ -148,11 +148,11 @@ I bring a game developer's obsession with <em>feel and performance</em> to every
 <!-- ========================================================= -->
 
 <p align="center">
-  <a href="mailto:shiningcrow.dev@gmail.com"><img src="assets/slides/cta.svg" width="100%" alt="Work with Shining Crow"/></a>
+  <a href="mailto:lord.voldemort11w@gmail.com"><img src="assets/slides/cta.svg" width="100%" alt="Work with Shining Crow"/></a>
 </p>
 
 <p align="center">
-  <a href="mailto:shiningcrow.dev@gmail.com"><img src="https://img.shields.io/badge/Email%20shiningcrow.dev%40gmail.com-f472b6?style=for-the-badge&logo=gmail&logoColor=white" alt="Email shiningcrow.dev@gmail.com"/></a>
+  <a href="mailto:lord.voldemort11w@gmail.com"><img src="https://img.shields.io/badge/Email%20lord.voldemort11w%40gmail.com-f472b6?style=for-the-badge&logo=gmail&logoColor=white" alt="Email lord.voldemort11w@gmail.com"/></a>
   <a href="https://github.com/Shining-Crow"><img src="https://img.shields.io/badge/GITHUB-7c3aed?style=for-the-badge&logo=github&logoColor=white" alt="GITHUB"/></a>
 </p>
 
