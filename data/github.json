@@ -1,5 +1,5 @@
 {
- "fetchedAt": "2026-12-05T20:23:46.518Z",
+ "fetchedAt": "2026-12-06T07:24:55.936Z",
  "user": {
   "login": "Shining-Crow",
   "name": "Shining Crow",
@@ -29,7 +29,7 @@
    "forks": 0,
    "url": "https://github.com/Shining-Crow/Shining-Crow",
    "homepage": null,
-   "updatedAt": "2026-12-05T07:37:58Z",
+   "updatedAt": "2026-12-05T20:23:47Z",
    "topics": []
   },
   {
@@ -128,41 +128,6 @@
   "Objective-C": 38
  },
  "days": [
-  {
-   "date": "2025-11-30",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-01",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-02",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-03",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-04",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-05",
-   "level": 0,
-   "count": 0
-  },
-  {
-   "date": "2025-12-06",
-   "level": 0,
-   "count": 0
-  },
   {
    "date": "2025-12-07",
    "level": 0,
@@ -1980,6 +1945,11 @@
   },
   {
    "date": "2026-12-05",
+   "level": 0,
+   "count": 0
+  },
+  {
+   "date": "2026-12-06",
    "level": 0,
    "count": 0
   }
